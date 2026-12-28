@@ -41,9 +41,40 @@ class Tr:
         r, byte, size = SUB[n]; mask = ((1<<size*8)-1) << byte*8
         return f'c.{r}=(c.{r}&0x{~mask & 0xffffffff:x}u)|((({v})<<{byte*8})&0x{mask:x}u);'
 
+    def string(s):
+        i = s.i; op = i.opcode[0]; n = 1 if not op & 1 else (2 if 0x66 in i.prefix else 4)
+        rp = i.prefix[0]; b = n*8
+        if 0x67 in i.prefix or i.prefix[1] in (0x64,0x65): raise Unsupported('string prefix')
+        kind = op & 0xfe
+        if kind == 0xa4: body = f'wr{b}(c.edi,rd{b}(c.esi));c.esi+={n}u;c.edi+={n}u;'
+        elif kind == 0xaa: body = f'wr{b}(c.edi,c.eax);c.edi+={n}u;'
+        elif kind == 0xae: body = f'sub<{b}>(c,c.eax,rd{b}(c.edi));c.edi+={n}u;'
+        else: body = f'sub<{b}>(c,rd{b}(c.esi),rd{b}(c.edi));c.esi+={n}u;c.edi+={n}u;'
+        if rp not in (0xf2,0xf3): return body
+        stop = ''
+        if kind in (0xa6,0xae): stop = 'if(c.zf) break;' if rp == 0xf2 else 'if(!c.zf) break;'
+        return f'while(c.ecx){{{body}c.ecx--;{stop}}}'
+
     def emit(s, funcs):
         i = s.i; m = i.mnemonic; o = i.operands
-        if m in ('nop','int3'): return ''
+        if m == 'int3': return 'trap(c,0);'
+        if m in ('nop','cld','wait'): return ''
+        if i.opcode[0] in (0xa4,0xa5,0xa6,0xa7,0xaa,0xab,0xae,0xaf): return s.string()
+        if m in ('shl','sal','shr','sar'):
+            f = 'shl' if m == 'sal' else m
+            n = s.get(o[1]) if len(o) > 1 else '1u'
+            return s.set(o[0], f'{f}_<{o[0].size*8}>(c,{s.get(o[0])},{n})')
+        if m in ('adc','sbb'): return s.set(o[0], f'{m}_<{o[0].size*8}>(c,{s.get(o[0])},{s.get(o[1])})')
+        if m.startswith('set') and m[3:] in CC: return s.set(o[0], f'(({CC[m[3:]]})?1u:0u)')
+        if m == 'xchg':
+            if any(x.type == X86_OP_MEM for x in o): raise Unsupported('xchg mem')
+            return f'{{uint32_t a={s.get(o[0])},b={s.get(o[1])};{s.set(o[0],"b")}{s.set(o[1],"a")}}}'
+        if m == 'imul' and len(o) > 1:
+            a, b = (o[0], o[1]) if len(o) == 2 else (o[1], o[2])
+            return s.set(o[0], f'imul_<{o[0].size*8}>(c,{s.get(a)},{s.get(b)})')
+        if m in ('mul','imul','div','idiv'):
+            if o[0].size != 4: raise Unsupported(m+' 8/16')
+            return f'{m}32(c,{s.get(o[0])});'
         if m == 'mov': return s.set(o[0], s.get(o[1]))
         if m == 'movzx': return s.set(o[0], s.get(o[1]))
         if m == 'movsx': return s.set(o[0], f'(uint32_t)(int32_t)(int{o[1].size*8}_t){s.get(o[1])}')
@@ -69,16 +100,23 @@ class Tr:
         if m == 'leave': return 'c.esp=c.ebp;c.ebp=rd32(c.esp);c.esp+=4;'
         if m == 'cdq': return 'c.edx=(c.eax>>31)?0xffffffffu:0u;'
         if m == 'ret': return f'c.esp+={4 + (o[0].imm if o else 0)};return;'
+        if m in ('call','jmp') and o[0].type != X86_OP_IMM:
+            t = s.get(o[0])
+            if m == 'call':
+                return f'{{uint32_t t={t};c.esp-=4;wr32(c.esp,0x{i.address+i.size:x}u);dispatch(c,t);}}'
+            table = s.tables.get(i.address)
+            cases = ''.join(f'case 0x{x:x}u: goto L_{x:x};' for x in sorted(set(table or [])))
+            return f'{{uint32_t t={t};switch(t){{{cases}default: dispatch(c,t);return;}}}}'
         if m[0] == 'j' and o[0].type == X86_OP_IMM:
             t = o[0].imm
             if m == 'jmp': return f'goto L_{t:x};'
             if m[1:] in CC: return f'if({CC[m[1:]]}) goto L_{t:x};'
-        if m == 'call' and o[0].type == X86_OP_IMM and o[0].imm in funcs:
+        if m == 'call' and o[0].type == X86_OP_IMM:
             return f'c.esp-=4;wr32(c.esp,0x{i.address+i.size:x}u);f_{o[0].imm:x}(c);'
         raise Unsupported(m)
 
 def function(md, code, lo, start, funcs):
-    todo, ins = [start], {}
+    todo, ins, tables = [start], {}, {}
     while todo:
         a = todo.pop()
         while a not in ins:
@@ -87,8 +125,14 @@ def function(md, code, lo, start, funcs):
             if not i: raise Unsupported('decode')
             ins[a] = i
             if i.mnemonic[0] == 'j':
-                if i.operands[0].type != X86_OP_IMM: raise Unsupported('indirect jump')
-                todo.append(i.operands[0].imm)
+                op = i.operands[0]
+                if op.type == X86_OP_IMM: todo.append(op.imm)
+                elif op.type == X86_OP_MEM and op.mem.scale == 4 and not op.mem.base and lo <= op.mem.disp < lo+len(code):
+                    t = op.mem.disp; tables[a] = []
+                    while t+4 <= lo+len(code):
+                        v = int.from_bytes(code[t-lo:t-lo+4],'little')
+                        if not lo <= v < lo+len(code): break
+                        tables[a].append(v); todo.append(v); t += 4
                 if i.mnemonic == 'jmp': break
             if i.mnemonic in ('ret','int3'): break
             a += i.size
@@ -96,10 +140,22 @@ def function(md, code, lo, start, funcs):
     calls = set()
     for a in sorted(ins):
         i = ins[a]
-        out.append(f'L_{a:x}: {Tr(i).emit(funcs)}')
-        if i.mnemonic == 'call': calls.add(i.operands[0].imm)
+        tr = Tr(i); tr.tables = tables
+        out.append(f'L_{a:x}: {tr.emit(funcs)}')
+        if i.mnemonic == 'call' and i.operands[0].type == X86_OP_IMM: calls.add(i.operands[0].imm)
     out.append('}')
     return '\n'.join(out), calls
+
+def program(done, include):
+    """Full C++ source: translated functions, trapping stubs, address dispatcher."""
+    missing = sorted(set().union(*(c for _, c in done.values())) - done.keys())
+    out = [f'#include "{include}"'] + [f'void f_{f:x}(Cpu&);' for f in sorted(done.keys()|set(missing))]
+    out += [f'void f_{f:x}(Cpu& c){{trap(c,0x{f:x}u);}}' for f in missing]
+    out += [src for src, _ in done.values()]
+    out.append('void dispatch(Cpu& c,uint32_t t){switch(t){')
+    out += [f'case 0x{f:x}u: f_{f:x}(c);return;' for f in done]
+    out.append('default: trap(c,t);}}')
+    return '\n'.join(out) + '\n'
 
 def translate(exe, funcs):
     pe = pefile.PE(exe); t = pe.sections[0]
@@ -110,11 +166,6 @@ def translate(exe, funcs):
     for f in sorted(funcs):
         try: done[f] = function(md, code, lo, f, funcs)
         except Unsupported as e: why[str(e)] += 1
-    # a function is only usable if everything it calls is also translated
-    while True:
-        bad = [f for f, (_, c) in done.items() if not c <= done.keys()]
-        if not bad: break
-        for f in bad: del done[f]; why['calls untranslated function'] += 1
     return done, why, lo, code
 
 if __name__ == '__main__':
@@ -122,8 +173,12 @@ if __name__ == '__main__':
     done, why, _, _ = translate(sys.argv[1], funcs)
     os.makedirs(sys.argv[3], exist_ok=True)
     rt = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'runtime', 'cpu.h')
-    with open(f'{sys.argv[3]}/funcs.cpp', 'w') as fh:
-        fh.write(f'#include "{rt}"\n' + ''.join(f'void f_{f:x}(Cpu&);\n' for f in done))
-        fh.write('\n'.join(src for src, _ in done.values()) + '\n')
+    with open(f'{sys.argv[3]}/funcs.cpp', 'w') as fh: fh.write(program(done, rt))
+    closed = set(done)
+    while True:
+        bad = {f for f in closed if not done[f][1] <= closed}
+        if not bad: break
+        closed -= bad
+    print(f'all direct callees translated: {len(closed)}')
     print(f'translated {len(done)} of {len(funcs)}')
     print(why.most_common(20))

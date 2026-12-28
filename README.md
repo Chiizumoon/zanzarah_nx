@@ -6,7 +6,9 @@
     pip install pefile capstone
     python tools/analyze.py /путь/к/zanthp.exe build
 
-## Транслятор (v1) и проверка
+## Транслятор и проверка
     pip install unicorn
     python tools/translate.py /путь/к/zanthp.exe build/functions.json generated
     python tools/difftest.py /путь/к/zanthp.exe build/functions.json   # Linux, нужен g++
+    python tools/isatest.py                              # проверка отдельных инструкций
+    # сравнение долгое, можно по частям: PART=0 PARTS=12 python tools/difftest.py ...
