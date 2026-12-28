@@ -23,6 +23,7 @@ static uint32_t str(const std::string&s){uint32_t a=alloc(s.size()+2);memcpy(g_m
 static const char* cstr(uint32_t a){return (const char*)g_mem+a;}
 
 static std::string gamedir=".";
+static std::string curdir;
 static std::map<uint32_t,FILE*> files;
 static uint32_t file_next=0x4000;
 // Windows paths ignore letter case: match every component against the directory listing
@@ -78,6 +79,49 @@ static void define_dinput(){
   ok("IDirectInputDevice7::EnumObjects",4);   // the device exposes no objects, so the callback is never called
   def("IDirectInputDevice7::GetDeviceState",3,[](uint32_t*a){if(a[1]<=4096)memset(g_mem+a[2],0,a[1]);return 0u;});
   def("IDirectInputDevice7::GetDeviceData",5,[](uint32_t*a){if(a[3])wr32(a[3],0);return 0u;});
+}
+// HCNetR.dll (multiplayer): every function reports that there is no network. thiscall, callee pops.
+static void define_network(){
+  static const std::pair<const char*,int> fns[]={
+  {"?UnLock@CNetMutex@@QBEXXZ",0},
+  {"?GetVersionString@CNetwork@@QAEPADXZ",0},
+  {"?TheObject@CNetwork@@SAAAV1@XZ",0},
+  {"?Lock@CNetMutex@@QBE_N_N@Z",1},
+  {"?Send@CNetMessage@@QAE_NABVCNetFederate@@@Z",1},
+  {"?InitiatePing@CNetGame@@QAE_N_N00@Z",3},
+  {"?StartGamesListening@CNetwork@@QAE_NAAVIGamesListener@@@Z",1},
+  {"?MaintainAsyncGames@CNetwork@@QAE_NXZ",0},
+  {"?SetUserDefinedData@CNetGame@@QAEXPAXH@Z",2},
+  {"??1INetMessageListener@@UAE@XZ",0},
+  {"?CreateChannel@CNetwork@@QAEPAVCNetChannel@@H@Z",1},
+  {"?GetFederateFromID@CNetGame@@QAEPAVCNetFederate@@H@Z",1},
+  {"?Now@CNetWatch@@SAAAV1@XZ",0},
+  {"?RemoveListener@CNetChannel@@QAEXAAVINetMessageListener@@@Z",1},
+  {"?AddListener@CNetChannel@@QAEXAAVINetMessageListener@@@Z",1},
+  {"?GetUserDefinedData@CNetGame@@QAEXPAXH@Z",2},
+  {"?StopGamesListening@CNetwork@@QAE_NXZ",0},
+  {"?Join@CNetGame@@QAE_NPAD@Z",1},
+  {"?CreateFederate@CNetGame@@QAEPAVCNetFederate@@PADHPAX@Z",3},
+  {"?Init@CNetwork@@QAE_NU_GUID@@@Z",4},
+  {"?NumberOfServiceproviders@CNetwork@@QAEHXZ",0},
+  {"?SetIP@CServiceProvider@@QAEXPBDH@Z",2},
+  {"?SelectProvider@CNetwork@@QAE_NH@Z",1},
+  {"?SynchronizeMessages@CNetwork@@QAE_NXZ",0},
+  {"?Shutdown@CNetwork@@QAEXXZ",0},
+  {"??0CNetMessage@@QAE@ABVCNetFederate@@ABVCNetChannel@@HPBX@Z",4},
+  {"?ForwardFrom@CNetMessage@@QAE_NABVCNetFederate@@0@Z",2},
+  {"??1CNetMessage@@UAE@XZ",0},
+  {"?Close@CNetGame@@QAE_NXZ",0},
+  {"?CreateGame@CNetwork@@QAEPAVCNetGame@@QADH_N@Z",3},
+  {"?Create@CNetGame@@QAE_NXZ",0},
+  {"?FindAllPlayers@CNetGame@@QAE_NXZ",0},
+  };
+  static uint32_t network=alloc(4096),watch=alloc(256),version=str("1.0.4");
+  for(auto&f:fns){std::string n=f.first;api[n]={f.second,[](uint32_t*){return 0u;}};}
+  api["?TheObject@CNetwork@@SAAAV1@XZ"].fn=[](uint32_t*){return network;};
+  api["?Now@CNetWatch@@SAAAV1@XZ"].fn=[](uint32_t*){return watch;};
+  api["?GetVersionString@CNetwork@@QAEPADXZ"].fn=[](uint32_t*){return version;};
+  api["?Init@CNetwork@@QAE_NU_GUID@@@Z"].fn=[](uint32_t*){return 1u;};
 }
 static void define(){
   static uint32_t cmd,env,exe;
@@ -143,7 +187,7 @@ static void define(){
   def("OutputDebugStringA",1,[](uint32_t*a){printf("    debug: %.300s\n",cstr(a[0]));return 0u;});
   // read-only files, served from the directory given as the second argument (the game's System folder)
   def("CreateFileA",7,[](uint32_t*a){std::string p=cstr(a[0]);for(auto&ch:p)if(ch=='\\')ch='/';
-    FILE*f=((a[1]&0x40000000u)||p.find(':')!=std::string::npos)?nullptr:fopen(resolve(p).c_str(),"rb");
+    FILE*f=((a[1]&0x40000000u)||p.find(':')!=std::string::npos)?nullptr:fopen(resolve(curdir.empty()?p:curdir+"/"+p).c_str(),"rb");
     printf("    CreateFileA(%.260s) -> %s\n",cstr(a[0]),f?"ok":"not found");
     if(!f){last_error=2;return 0xffffffffu;}files[file_next]=f;return file_next++;});
   def("ReadFile",5,[](uint32_t*a){auto it=files.find(a[0]);if(it==files.end()||(uint64_t)a[1]+a[2]>SPACE)return 0u;
@@ -175,6 +219,20 @@ static void define(){
   // writes are only shown in the console, nothing on disk is changed
   def("WriteFile",5,[](uint32_t*a){if((uint64_t)a[1]+a[2]<=SPACE)printf("    game writes: %.*s\n",(int)(a[2]<400?a[2]:400),cstr(a[1]));
     if(a[3])wr32(a[3],a[2]);return 1u;});
+  // show the message in the console and answer "OK"
+  def("MessageBoxA",4,[](uint32_t*a){printf("    MessageBox: [%.100s] %.400s\n",a[2]?cstr(a[2]):"",a[1]?cstr(a[1]):"");return 1u;});
+  // current directory: kept relative to the System folder, shown to the game as a Windows path
+  def("GetCurrentDirectoryA",2,[](uint32_t*a){std::string d="C:\\ZanZarah\\System";if(!curdir.empty()){std::string c=curdir;for(auto&ch:c)if(ch=='/')ch='\\';d+="\\"+c;}
+    uint32_t n=d.size();if(a[0]<=n)return n+1;memcpy(g_mem+a[1],d.c_str(),n+1);return n;});
+  def("SetCurrentDirectoryA",1,[](uint32_t*a){std::string p=cstr(a[0]);for(auto&ch:p)if(ch=='\\')ch='/';
+    const std::string root="C:/ZanZarah/System";
+    if(!strncasecmp(p.c_str(),root.c_str(),root.size())){p=p.substr(root.size());while(!p.empty()&&p[0]=='/')p.erase(0,1);curdir=p;}
+    else if(p.find(':')!=std::string::npos)return 0u;
+    else curdir=curdir.empty()?p:curdir+"/"+p;
+    printf("    SetCurrentDirectory(%.200s)\n",cstr(a[0]));return 1u;});
+  def("GetDateFormatA",6,[](uint32_t*a){const char*d="28.12.2026";uint32_t n=strlen(d)+1;if(!a[5])return n;if(a[5]<n)return 0u;memcpy(g_mem+a[4],d,n);return n;});
+  def("GetTimeFormatA",6,[](uint32_t*a){const char*d="12:00:00";uint32_t n=strlen(d)+1;if(!a[5])return n;if(a[5]<n)return 0u;memcpy(g_mem+a[4],d,n);return n;});
+  def("DestroyWindow",1,[](uint32_t*){return 1u;});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
@@ -216,6 +274,7 @@ int main(int argc,char**argv){
   if(argc>2)gamedir=argv[2];
   define();
   define_dinput();
+  define_network();
   Cpu c={};c.esp=STACK_TOP-16;c.fs=TEB;
   wr32(TEB,0xffffffffu);wr32(TEB+4,STACK_TOP);wr32(TEB+8,STACK_TOP-0x100000);wr32(TEB+0x18,TEB);
   wr32(c.esp,0xdeadbeefu);
