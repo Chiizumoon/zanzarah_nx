@@ -82,6 +82,25 @@ def covered_map():
     for t, targets in tables.values(): m[t-lo:t-lo+4*len(targets)] = b'\1' * (4*len(targets))
     return m
 
+# pointers kept in tables (static initialisers in .data, jump tables inside .text).
+# Accept any target that does not fall in the middle of an already decoded instruction.
+def mid_instruction():
+    mid = set()
+    for x, n in seen.items(): mid.update(range(x+1, x+n))
+    return mid
+
+pointers = set()
+for sec in pe.sections[1:]:
+    if sec.Name.startswith(b'.rsrc'): continue
+    b = sec.get_data()
+    pointers.update(int.from_bytes(b[o:o+4], 'little') for o in range(0, len(b)-3, 4))
+word = lambda o: int.from_bytes(code[o:o+4], 'little')
+for o in range(0, len(code)-7):
+    if lo <= word(o) < hi and lo <= word(o+4) < hi: pointers.update((word(o), word(o+4)))
+mid = mid_instruction()
+for v in sorted(pointers):
+    if lo <= v < hi and v not in mid and v not in funcs: walk(v)
+
 # lower-confidence pass: aligned, uncovered, preceded by padding or ret
 m = covered_map()
 for o in range(16, len(code), 16):

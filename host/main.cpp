@@ -84,6 +84,7 @@ static void define(){
   def("GetProcAddress",2,[](uint32_t*a){if(a[1]<0x10000)return 0u;std::string n=cstr(a[1]);printf("    GetProcAddress(%s)\n",n.c_str());
     if(!api.count(n))return 0u;names.push_back(n);return (uint32_t)(IMPORTS+4*(names.size()-1));});
   def("OutputDebugStringA",1,[](uint32_t*a){printf("    debug: %.300s\n",cstr(a[0]));return 0u;});
+  def("CreateFileA",7,[](uint32_t*a){printf("    CreateFileA(%.260s) -> not found\n",cstr(a[0]));last_error=2;return 0xffffffffu;});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
