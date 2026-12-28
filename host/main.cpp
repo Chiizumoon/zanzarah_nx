@@ -2,6 +2,9 @@
 #include "../runtime/cpu.h"
 #include <cstdio>
 #include <cstdlib>
+#include <dirent.h>
+#include <time.h>
+#include <strings.h>
 #include <cctype>
 #include <string>
 #include <vector>
@@ -19,6 +22,23 @@ static uint32_t alloc(uint32_t n){uint32_t a=heap_next,step=(n+31)&~15u;
 static uint32_t str(const std::string&s){uint32_t a=alloc(s.size()+2);memcpy(g_mem+a,s.data(),s.size());return a;}
 static const char* cstr(uint32_t a){return (const char*)g_mem+a;}
 
+static std::string gamedir=".";
+static std::map<uint32_t,FILE*> files;
+static uint32_t file_next=0x4000;
+// Windows paths ignore letter case: match every component against the directory listing
+static std::string resolve(const std::string&p){
+  std::string cur=gamedir;
+  for(size_t i=0;i<=p.size();){
+    size_t j=p.find('/',i);if(j==std::string::npos)j=p.size();
+    std::string part=p.substr(i,j-i),found=part;i=j+1;
+    if(part.empty()||part==".")continue;
+    if(part!="..")if(DIR*d=opendir(cur.c_str())){
+      while(dirent*e=readdir(d))if(!strcasecmp(e->d_name,part.c_str())){found=e->d_name;break;}
+      closedir(d);}
+    cur+="/"+found;
+  }
+  return cur;
+}
 struct Api{int args;std::function<uint32_t(uint32_t*)> fn;};
 static std::map<std::string,Api> api;
 static void def(const char*n,int args,std::function<uint32_t(uint32_t*)> f){api[n]={args,f};}
@@ -84,7 +104,22 @@ static void define(){
   def("GetProcAddress",2,[](uint32_t*a){if(a[1]<0x10000)return 0u;std::string n=cstr(a[1]);printf("    GetProcAddress(%s)\n",n.c_str());
     if(!api.count(n))return 0u;names.push_back(n);return (uint32_t)(IMPORTS+4*(names.size()-1));});
   def("OutputDebugStringA",1,[](uint32_t*a){printf("    debug: %.300s\n",cstr(a[0]));return 0u;});
-  def("CreateFileA",7,[](uint32_t*a){printf("    CreateFileA(%.260s) -> not found\n",cstr(a[0]));last_error=2;return 0xffffffffu;});
+  // read-only files, served from the directory given as the second argument (the game's System folder)
+  def("CreateFileA",7,[](uint32_t*a){std::string p=cstr(a[0]);for(auto&ch:p)if(ch=='\\')ch='/';
+    FILE*f=((a[1]&0x40000000u)||p.find(':')!=std::string::npos)?nullptr:fopen(resolve(p).c_str(),"rb");
+    printf("    CreateFileA(%.260s) -> %s\n",cstr(a[0]),f?"ok":"not found");
+    if(!f){last_error=2;return 0xffffffffu;}files[file_next]=f;return file_next++;});
+  def("ReadFile",5,[](uint32_t*a){auto it=files.find(a[0]);if(it==files.end()||(uint64_t)a[1]+a[2]>SPACE)return 0u;
+    uint32_t n=fread(g_mem+a[1],1,a[2],it->second);if(a[3])wr32(a[3],n);return 1u;});
+  def("SetFilePointer",4,[](uint32_t*a){auto it=files.find(a[0]);if(it==files.end()||a[3]>2)return 0xffffffffu;
+    fseek(it->second,(int32_t)a[1],a[3]);return (uint32_t)ftell(it->second);});
+  def("GetFileSize",2,[](uint32_t*a){auto it=files.find(a[0]);if(it==files.end())return 0xffffffffu;FILE*f=it->second;
+    long p=ftell(f);fseek(f,0,SEEK_END);uint32_t n=ftell(f);fseek(f,p,SEEK_SET);if(a[1])wr32(a[1],0);return n;});
+  def("CloseHandle",1,[](uint32_t*a){auto it=files.find(a[0]);if(it!=files.end()){fclose(it->second);files.erase(it);}return 1u;});
+  def("DebugBreak",0,[](uint32_t*){puts("    DebugBreak: the game reported an internal error");exit(5);return 0u;});
+  def("GetTickCount",0,[](uint32_t*){timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)(t.tv_sec*1000+t.tv_nsec/1000000);});
+  def("QueryPerformanceFrequency",1,[](uint32_t*a){wr<uint64_t>(a[0],1000000);return 1u;});
+  def("QueryPerformanceCounter",1,[](uint32_t*a){timespec t;clock_gettime(CLOCK_MONOTONIC,&t);wr<uint64_t>(a[0],(uint64_t)t.tv_sec*1000000+t.tv_nsec/1000);return 1u;});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
@@ -99,7 +134,7 @@ void external(Cpu&c,uint32_t t){
 }
 
 int main(int argc,char**argv){
-  if(argc<2){puts("usage: host zanthp.exe");return 1;}
+  if(argc<2){puts("usage: host zanthp.exe [game System folder]");return 1;}
   FILE*f=fopen(argv[1],"rb");if(!f){perror("open");return 1;}
   std::vector<uint8_t> file;for(int ch;(ch=fgetc(f))!=EOF;)file.push_back(ch);fclose(f);
   g_mem=(uint8_t*)mmap(nullptr,SPACE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
@@ -116,6 +151,7 @@ int main(int argc,char**argv){
     for(;rd32(look);look+=4,iat+=4){uint32_t v=rd32(look);
       std::string n=(v&0x80000000u)?std::string(cstr(base+rd32(d+12)))+" ord"+std::to_string(v&0xffff):std::string(cstr(base+v+2));
       wr32(iat,IMPORTS+4*names.size());names.push_back(n);}}
+  if(argc>2)gamedir=argv[2];
   define();
   Cpu c={};c.esp=STACK_TOP-16;c.fs=TEB;
   wr32(TEB,0xffffffffu);wr32(TEB+4,STACK_TOP);wr32(TEB+8,STACK_TOP-0x100000);wr32(TEB+0x18,TEB);
