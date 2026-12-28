@@ -134,6 +134,7 @@ static void define_network(){
   api["?GetVersionString@CNetwork@@QAEPADXZ"].fn=[](uint32_t*){return version;};
   api["?Init@CNetwork@@QAE_NU_GUID@@@Z"].fn=[](uint32_t*){return 1u;};
 }
+static uint32_t device_desc;   // D3DDEVICEDESC7 shared by the enumeration and GetCaps
 // Surfaces live in guest memory so that the game can lock and fill them.
 struct Surface{uint32_t w,h,bpp,pitch,pixels,caps,back;};
 static std::map<uint32_t,Surface> surfaces;
@@ -175,6 +176,33 @@ static void define_surfaces(){
     static std::vector<std::string> keep;keep.reserve(32);keep.push_back(std::string("IDirectDrawSurface7::")+p.first);ok(keep.back().c_str(),p.second);}
 }
 
+// Direct3D 7 device: state changes are accepted, nothing is rasterised yet
+static void define_device(){
+  static const char*n[]={"QueryInterface","AddRef","Release","GetCaps","EnumTextureFormats","BeginScene","EndScene","GetDirect3D",
+    "SetRenderTarget","GetRenderTarget","Clear","SetTransform","GetTransform","SetViewport","MultiplyTransform","GetViewport",
+    "SetMaterial","GetMaterial","SetLight","GetLight","SetRenderState","GetRenderState","BeginStateBlock","EndStateBlock","PreLoad",
+    "DrawPrimitive","DrawIndexedPrimitive","SetClipStatus","GetClipStatus","DrawPrimitiveStrided","DrawIndexedPrimitiveStrided",
+    "DrawPrimitiveVB","DrawIndexedPrimitiveVB","ComputeSphereVisibility","GetTexture","SetTexture","GetTextureStageState",
+    "SetTextureStageState","ValidateDevice","ApplyStateBlock","CaptureStateBlock","DeleteStateBlock","CreateStateBlock","Load",
+    "LightEnable","GetLightEnable","SetClipPlane","GetClipPlane","GetInfo"};
+  static const int args[]={3,1,1,2,3,1,1,2,3,2,7,3,3,2,3,2,2,2,3,3,3,3,1,2,2,6,8,2,2,6,8,6,8,6,3,3,4,4,2,2,2,2,3,6,3,3,3,3,4};
+  static std::vector<Method> dev;for(int i=0;i<49;i++)dev.push_back({n[i],args[i]});
+  def("IDirect3D7::CreateDevice",4,[](uint32_t*a){wr32(a[3],com_object("IDirect3DDevice7",dev));puts("    Direct3D device created");return 0u;});
+  static std::vector<std::string> keep;keep.reserve(64);
+  for(const char*m:{"Release","BeginScene","EndScene","SetRenderTarget","Clear","SetTransform","SetViewport","SetMaterial","SetLight",
+      "SetRenderState","SetTexture","SetTextureStageState","LightEnable","SetClipPlane","PreLoad","Load","SetClipStatus"}){
+    int k=0;while(strcmp(n[k],m))k++;keep.push_back(std::string("IDirect3DDevice7::")+m);ok(keep.back().c_str(),args[k]);}
+  def("IDirect3DDevice7::GetCaps",2,[](uint32_t*a){if(!device_desc)return 0x80004005u;memcpy(g_mem+a[1],g_mem+device_desc,236);return 0u;});
+  // draw calls are only counted for now: primitive type, vertex format and vertex count
+  def("IDirect3DDevice7::DrawPrimitive",6,[](uint32_t*a){static int n=0;if(n++<5)printf("    DrawPrimitive type %u fvf %x vertices %u\n",a[1],a[2],a[4]);return 0u;});
+  def("IDirect3DDevice7::DrawIndexedPrimitive",8,[](uint32_t*a){static int n=0;if(n++<5)printf("    DrawIndexedPrimitive type %u fvf %x vertices %u indices %u\n",a[1],a[2],a[4],a[6]);return 0u;});
+  // texture formats: 16-bit 565, 1555, 4444 and 32-bit 8888
+  def("IDirect3DDevice7::EnumTextureFormats",3,[](uint32_t*a){static uint32_t pf=alloc(32);
+    static const uint32_t f[][6]={{0x40,16,0xf800,0x7e0,0x1f,0},{0x41,16,0x7c00,0x3e0,0x1f,0x8000},{0x41,16,0xf00,0xf0,0xf,0xf000},
+      {0x41,32,0xff0000,0xff00,0xff,0xff000000u}};
+    for(auto&x:f){wr32(pf,32);wr32(pf+4,x[0]);wr32(pf+8,0);for(int i=1;i<6;i++)wr32(pf+8+4*i,x[i]);if(!guest_call(a[1],{pf,a[2]}))break;}return 0u;});
+}
+
 // DirectDraw 7: one display adapter; nothing is drawn yet
 static void define_ddraw(){
   static const std::vector<Method> dd={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"Compact",1},{"CreateClipper",4},{"CreatePalette",5},
@@ -195,7 +223,7 @@ static void define_ddraw(){
   def("IDirectDraw7::QueryInterface",3,[](uint32_t*a){printf("    QueryInterface iid %08x\n",rd32(a[1]));
     if(rd32(a[1])!=0xf5049e77u){wr32(a[2],0);return 0x80004002u;}wr32(a[2],com_object("IDirect3D7",d3d));return 0u;});
   // D3DDEVICEDESC7 (236 bytes) of a plain hardware rasteriser
-  def("IDirect3D7::EnumDevices",3,[](uint32_t*a){static uint32_t desc=str("HAL"),name=str("Direct3D HAL"),d=alloc(236);
+  def("IDirect3D7::EnumDevices",3,[](uint32_t*a){static uint32_t desc=str("HAL"),name=str("Direct3D HAL"),d=alloc(236);device_desc=d;
     wr32(d,0x00088690);
     for(uint32_t p:{d+4,d+60}){wr32(p,56);for(int i=1;i<14;i++)wr32(p+4*i,0xffffffffu);wr32(p+44,32);wr32(p+48,32);wr32(p+52,1);}
     wr32(d+116,0x500);wr32(d+120,0x400);   // 16 and 32 bit colour, 16 bit depth
@@ -215,6 +243,20 @@ static void define_ddraw(){
   // DDCAPS: the caller sets the size; report 3D, blits, colour keys and windowed rendering
   def("IDirectDraw7::GetCaps",3,[](uint32_t*a){for(int i=1;i<3;i++)if(a[i]){uint32_t n=rd32(a[i]);if(n<68||n>512)continue;
     memset(g_mem+a[i]+4,0,n-4);wr32(a[i]+4,0x04400241);wr32(a[i]+8,0x00080000);wr32(a[i]+60,64u<<20);wr32(a[i]+64,64u<<20);}return 0u;});
+  ok("IDirectDraw7::EnumSurfaces",5);   // nothing is reported back to the callback
+  // vertex buffers are plain guest memory; size follows from the vertex format
+  static std::map<uint32_t,std::pair<uint32_t,uint32_t>> vbs;   // object -> data, bytes
+  static const std::vector<Method> vb={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"Lock",4},{"Unlock",1},{"ProcessVertices",8},
+    {"GetVertexBufferDesc",2},{"Optimize",3},{"ProcessVerticesStrided",8}};
+  def("IDirect3D7::CreateVertexBuffer",4,[](uint32_t*a){uint32_t fvf=rd32(a[1]+8),count=rd32(a[1]+12),pos=fvf&0xe;
+    uint32_t size=pos==2?12:pos==4?16:pos>=6?12+4*((pos-4)/2):0;
+    if(fvf&0x10)size+=12;if(fvf&0x20)size+=4;if(fvf&0x40)size+=4;if(fvf&0x80)size+=4;
+    for(uint32_t i=0;i<((fvf>>8)&15);i++){uint32_t k=(fvf>>(16+2*i))&3;size+=4*(k==0?2:k==1?3:k==2?4:1);}
+    if(!size||count>0x100000)return 0x80070057u;
+    uint32_t obj=com_object("IDirect3DVertexBuffer7",vb);vbs[obj]={alloc(size*count),size*count};
+    printf("    CreateVertexBuffer fvf %x, %u vertices\n",fvf,count);wr32(a[2],obj);return 0u;});
+  def("IDirect3DVertexBuffer7::Lock",4,[](uint32_t*a){auto&b=vbs[a[0]];wr32(a[2],b.first);if(a[3])wr32(a[3],b.second);return 0u;});
+  ok("IDirect3DVertexBuffer7::Unlock",1);ok("IDirect3DVertexBuffer7::Release",1);ok("IDirect3DVertexBuffer7::Optimize",3);
   ok("IDirect3D7::Release",1);
   ok("IDirectDraw7::Release",1);ok("IDirectDraw7::SetCooperativeLevel",3);def("IDirectDraw7::SetDisplayMode",6,[](uint32_t*a){mode_w=a[1];mode_h=a[2];mode_bpp=a[3];printf("    SetDisplayMode %ux%ux%u\n",a[1],a[2],a[3]);return 0u;});ok("IDirectDraw7::RestoreDisplayMode",1);
 }
@@ -414,6 +456,7 @@ int main(int argc,char**argv){
   define_dinput();
   define_ddraw();
   define_surfaces();
+  define_device();
   define_network();
   Cpu c={};c.esp=STACK_TOP-16;c.fs=TEB;
   wr32(TEB,0xffffffffu);wr32(TEB+4,STACK_TOP);wr32(TEB+8,STACK_TOP-0x100000);wr32(TEB+0x18,TEB);

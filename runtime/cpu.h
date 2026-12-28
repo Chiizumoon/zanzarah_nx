@@ -41,6 +41,11 @@ template<int N> static inline uint32_t rcl_(Cpu&c,uint32_t a,uint32_t n){a&=mask
   for(uint32_t i=0;i<n;i++){bool out=(a>>(N-1))&1;a=((a<<1)|c.cf)&mask<N>();c.cf=out;}c.of=((a>>(N-1))&1)^c.cf;return a;}
 template<int N> static inline uint32_t rcr_(Cpu&c,uint32_t a,uint32_t n){a&=mask<N>();n=(n&31)%(N+1);if(!n)return a;
   c.of=((a>>(N-1))&1)^c.cf;for(uint32_t i=0;i<n;i++){bool out=a&1;a=(a>>1)|((uint32_t)c.cf<<(N-1));c.cf=out;}return a;}
+// double-register shifts (32-bit); OF is defined only for a count of 1
+static inline uint32_t shld32(Cpu&c,uint32_t d,uint32_t src,uint32_t n){n&=31;if(!n)return d;uint32_t r=(d<<n)|(src>>(32-n));
+  c.cf=(d>>(32-n))&1;c.of=((r^d)>>31)&1;zs<32>(c,r);return r;}
+static inline uint32_t shrd32(Cpu&c,uint32_t d,uint32_t src,uint32_t n){n&=31;if(!n)return d;uint32_t r=(d>>n)|(src<<(32-n));
+  c.cf=(d>>(n-1))&1;c.of=((r^d)>>31)&1;zs<32>(c,r);return r;}
 static inline int64_t sx(uint32_t v,int n){return n==32?(int64_t)(int32_t)v:(int64_t)(int16_t)v;}
 template<int N> static inline uint32_t imul_(Cpu&c,uint32_t a,uint32_t b){int64_t w=sx(a,N)*sx(b,N);uint32_t r=(uint32_t)w&mask<N>();
   c.cf=c.of=w!=sx(r,N);return r;}
@@ -67,3 +72,15 @@ static inline int64_t fist(Cpu&c,int bits){double r=fround(c,ST(c,0)),lim=std::l
   if(!(r>=-lim&&r<lim)) return bits==64?INT64_MIN:-((int64_t)1<<(bits-1));return (int64_t)r;}
 static inline void fcom_(Cpu&c,double a,double b){uint32_t f=(a!=a||b!=b)?0x4500:a<b?0x100:a==b?0x4000:0;c.sw=(c.sw&~0x4700)|f;}
 static inline uint32_t fsw(Cpu&c){return (c.sw&~0x3800u)|(c.top<<11);}
+
+// fnsave/frstor: 28-byte environment, then ST0..ST7 as 80-bit values
+static inline void st80(uint32_t a,double v){uint64_t b;std::memcpy(&b,&v,8);uint16_t se=(b>>63)<<15;int e=(b>>52)&0x7ff;uint64_t m=b&0xfffffffffffffULL;
+  if(e==0x7ff){se|=0x7fff;m=(1ULL<<63)|(m<<11);}else if(e){se|=e-1023+16383;m=(1ULL<<63)|(m<<11);}
+  else if(m){int z=__builtin_clzll(m);se|=16383-1022-(z-11);m<<=z;}
+  wr<uint64_t>(a,m);wr<uint16_t>(a+8,se);}
+static inline double ld80(uint32_t a){uint64_t m=rd<uint64_t>(a);uint16_t se=rd<uint16_t>(a+8);int e=se&0x7fff;double v;
+  if(e==0x7fff)v=(m<<1)?NAN:INFINITY;else v=std::ldexp((double)m,(e?e:1)-16383-63);return (se&0x8000)?-v:v;}
+static inline void fsave_(Cpu&c,uint32_t a){std::memset(g_mem+a,0,108);wr16(a,c.cw);wr16(a+4,fsw(c));wr16(a+8,0);
+  for(int i=0;i<8;i++)st80(a+28+10*i,ST(c,i));c.cw=0x37f;c.sw=0;c.top=0;}
+static inline void frstor_(Cpu&c,uint32_t a){c.cw=rd16(a);uint32_t w=rd16(a+4);c.sw=w;c.top=(w>>11)&7;
+  for(int i=0;i<8;i++)ST(c,i)=ld80(a+28+10*i);}

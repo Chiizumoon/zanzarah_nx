@@ -70,7 +70,7 @@ class Tr:
             T = {(0xd9,0):f'fpush(c,ldf32({a}));', (0xd9,2):f'stf32({a},ST(c,0));', (0xd9,3):f'stf32({a},ST(c,0));fpop(c);',
                  (0xd9,5):f'c.cw=rd16({a});', (0xd9,7):f'wr16({a},c.cw);',
                  (0xdd,0):f'fpush(c,ldf64({a}));', (0xdd,2):f'stf64({a},ST(c,0));', (0xdd,3):f'stf64({a},ST(c,0));fpop(c);',
-                 (0xdd,7):f'wr16({a},fsw(c));',
+                 (0xdd,7):f'wr16({a},fsw(c));', (0xdd,6):f'fsave_(c,{a});', (0xdb,5):f'fpush(c,ld80({a}));', (0xdb,7):f'st80({a},ST(c,0));fpop(c);', (0xdd,4):f'frstor_(c,{a});',
                  (0xdb,0):f'fpush(c,(double)(int32_t)rd32({a}));', (0xdb,2):f'wr32({a},(uint32_t)fist(c,32));',
                  (0xdb,3):f'wr32({a},(uint32_t)fist(c,32));fpop(c);',
                  (0xdf,0):f'fpush(c,(double)(int16_t)rd16({a}));', (0xdf,2):f'wr16({a},(uint32_t)fist(c,16));',
@@ -123,6 +123,9 @@ class Tr:
             f = 'shl' if m == 'sal' else m
             n = s.get(o[1]) if len(o) > 1 else '1u'
             return s.set(o[0], f'{f}_<{o[0].size*8}>(c,{s.get(o[0])},{n})')
+        if m in ('shld','shrd'):
+            if o[0].size != 4: raise Unsupported(m+' 16')
+            return s.set(o[0], f'{m}32(c,{s.get(o[0])},{s.get(o[1])},{s.get(o[2])})')
         if m in ('rcl','rcr'):
             n = s.get(o[1]) if len(o) > 1 else '1u'
             return s.set(o[0], f'{m}_<{o[0].size*8}>(c,{s.get(o[0])},{n})')
