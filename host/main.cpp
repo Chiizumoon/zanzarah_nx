@@ -141,6 +141,12 @@ static void define(){
 void external(Cpu&c,uint32_t t){
   uint32_t k=(t-IMPORTS)/4;
   if(t<IMPORTS||k>=names.size()){printf("STOP: indirect call to unknown address %08x\n",t);exit(2);}
+  // Miles sound system, silent for now. "_AIL_name@N" takes N bytes of arguments (stdcall)
+  size_t at=names[k].rfind('@');
+  if(names[k].rfind("_AIL_",0)==0&&at!=std::string::npos&&!api.count(names[k])){
+    static std::map<std::string,int> seen;if(!seen[names[k]]++)printf("  sound stub %s\n",names[k].c_str());
+    c.eax=names[k].find("_enumerate_")!=std::string::npos?0:1;   // enumerations: nothing to list
+    c.esp+=4+atoi(names[k].c_str()+at+1);return;}
   auto it=api.find(names[k]);
   if(it==api.end()){printf("STOP: import not implemented: %s (called from %08x)\n",names[k].c_str(),rd32(c.esp));exit(3);}
   uint32_t a[12];for(int i=0;i<it->second.args;i++)a[i]=rd32(c.esp+4+4*i);
@@ -149,6 +155,7 @@ void external(Cpu&c,uint32_t t){
 }
 
 int main(int argc,char**argv){
+  setvbuf(stdout,nullptr,_IOLBF,0);
   if(argc<2){puts("usage: host zanthp.exe [game System folder]");return 1;}
   FILE*f=fopen(argv[1],"rb");if(!f){perror("open");return 1;}
   std::vector<uint8_t> file;for(int ch;(ch=fgetc(f))!=EOF;)file.push_back(ch);fclose(f);
