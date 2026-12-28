@@ -3,7 +3,7 @@
 #include <cstring>
 #include <cmath>
 #include <utility>
-struct Cpu { uint32_t eax,ecx,edx,ebx,esp,ebp,esi,edi; bool zf,sf,cf,of; uint32_t fs; bool pf; double st[8]; uint32_t top, sw=0, cw=0x27f; };
+struct Cpu { uint32_t eax,ecx,edx,ebx,esp,ebp,esi,edi; bool zf,sf,cf,of; uint32_t fs; bool pf; double st[8]; uint32_t top, sw=0, cw=0x27f; bool df=false; };
 extern uint8_t* g_mem;   // host pointer to guest address 0
 template<class T> static inline T rd(uint32_t a){T v;std::memcpy(&v,g_mem+a,sizeof v);return v;}
 template<class T> static inline void wr(uint32_t a,T v){std::memcpy(g_mem+a,&v,sizeof v);}
@@ -24,6 +24,7 @@ template<int N> static inline uint32_t sub(Cpu&c,uint32_t a,uint32_t b){uint32_t
 struct Trap { uint32_t target; };
 [[noreturn]] static inline void trap(Cpu&,uint32_t t){throw Trap{t};}
 void dispatch(Cpu&,uint32_t);
+void external(Cpu&,uint32_t);   // call to an address outside the translated code (imports)
 template<int N> static inline void zs(Cpu&c,uint32_t r){c.zf=!r;c.sf=(r>>(N-1))&1;c.pf=par(r);}
 template<int N> static inline uint32_t shl_(Cpu&c,uint32_t a,uint32_t n){a&=mask<N>();n&=31;if(!n)return a;
   uint32_t r=(uint32_t)((uint64_t)a<<n)&mask<N>();zs<N>(c,r);c.cf=n<=N&&((a>>(N-n))&1);c.of=((r>>(N-1))&1)^c.cf;return r;}

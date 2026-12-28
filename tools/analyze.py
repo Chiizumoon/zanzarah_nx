@@ -15,6 +15,10 @@ for d in pe.DIRECTORY_ENTRY_IMPORT:
     for i in d.imports:
         iat[i.address] = (d.dll.decode(), i.name.decode() if i.name else f"ord{i.ordinal}")
 
+def starts_function(v):
+    o = v - lo
+    return v % 16 == 0 or (o >= 5 and (code[o-1] in (0xc3, 0xcc, 0x90) or code[o-3] == 0xc2 or code[o-5] == 0xe9))
+
 # seeds: entry point + every dword in data sections that points into .text
 seeds = {base + pe.OPTIONAL_HEADER.AddressOfEntryPoint}
 for s in pe.sections[1:]:
@@ -22,7 +26,7 @@ for s in pe.sections[1:]:
     b = s.get_data()
     for o in range(0, len(b) - 3, 4):
         v = int.from_bytes(b[o:o+4], 'little')
-        if lo <= v < hi and v % 16 == 0: seeds.add(v)
+        if lo <= v < hi and starts_function(v): seeds.add(v)
 
 md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32); md.detail = True
 funcs, seen, used, tables = set(), {}, {}, {}
@@ -49,7 +53,7 @@ def walk(start):
                     # function address taken as an immediate (callbacks, vtables)
                     if op.type == X86_OP_IMM and not (jump or call):
                         v = op.imm & 0xffffffff
-                        if lo <= v < hi and v % 16 == 0: todo.append(v)
+                        if lo <= v < hi and starts_function(v): todo.append(v)
                 op = ins.operands[0] if ins.operands else None
                 if (jump or call) and op:
                     if op.type == X86_OP_IMM:

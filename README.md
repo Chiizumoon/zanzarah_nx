@@ -14,3 +14,7 @@
     # сравнение долгое, можно по частям: PART=0 PARTS=12 python tools/difftest.py ...
     python tools/strtest.py                              # строковые инструкции и fs:
     python tools/fputest.py                              # вычисления x87
+
+## Запуск на ПК (Linux)
+    tools/run.sh /путь/к/zanthp.exe            # анализ, перевод, сборка, запуск
+    tools/discover.sh /путь/к/zanthp.exe 5     # дописывает пропущенные точки входа в host/entries.txt

@@ -48,10 +48,10 @@ class Tr:
         rp = i.prefix[0]; b = n*8
         if 0x67 in i.prefix or i.prefix[1] in (0x64,0x65): raise Unsupported('string prefix')
         kind = op & 0xfe
-        if kind == 0xa4: body = f'wr{b}(c.edi,rd{b}(c.esi));c.esi+={n}u;c.edi+={n}u;'
-        elif kind == 0xaa: body = f'wr{b}(c.edi,c.eax);c.edi+={n}u;'
-        elif kind == 0xae: body = f'sub<{b}>(c,c.eax,rd{b}(c.edi));c.edi+={n}u;'
-        else: body = f'sub<{b}>(c,rd{b}(c.esi),rd{b}(c.edi));c.esi+={n}u;c.edi+={n}u;'
+        if kind == 0xa4: body = f'wr{b}(c.edi,rd{b}(c.esi));c.esi+=(c.df?-{n}u:{n}u);c.edi+=(c.df?-{n}u:{n}u);'
+        elif kind == 0xaa: body = f'wr{b}(c.edi,c.eax);c.edi+=(c.df?-{n}u:{n}u);'
+        elif kind == 0xae: body = f'sub<{b}>(c,c.eax,rd{b}(c.edi));c.edi+=(c.df?-{n}u:{n}u);'
+        else: body = f'sub<{b}>(c,rd{b}(c.esi),rd{b}(c.edi));c.esi+=(c.df?-{n}u:{n}u);c.edi+=(c.df?-{n}u:{n}u);'
         if rp not in (0xf2,0xf3): return body
         stop = ''
         if kind in (0xa6,0xae): stop = 'if(c.zf) break;' if rp == 0xf2 else 'if(!c.zf) break;'
@@ -116,7 +116,8 @@ class Tr:
         if 0xd8 <= i.opcode[0] <= 0xdf: return s.fpu()
         if m == 'sahf': return '{uint32_t h=c.eax>>8;c.sf=h&0x80;c.zf=h&0x40;c.pf=h&4;c.cf=h&1;}'
         if m == 'int3': return 'trap(c,0);'
-        if m in ('nop','cld','wait'): return ''
+        if m in ('nop','wait'): return ''
+        if m in ('cld','std'): return f'c.df={int(m=="std")};'
         if i.opcode[0] in (0xa4,0xa5,0xa6,0xa7,0xaa,0xab,0xae,0xaf): return s.string()
         if m in ('shl','sal','shr','sar'):
             f = 'shl' if m == 'sal' else m
@@ -204,7 +205,7 @@ def function(md, code, lo, start, funcs):
     out.append('}')
     return '\n'.join(out), calls
 
-def program(done, include):
+def program(done, include, external='trap(c,t)'):
     """Full C++ source: translated functions, trapping stubs, address dispatcher."""
     missing = sorted(set().union(*(c for _, c in done.values())) - done.keys())
     out = [f'#include "{include}"'] + [f'void f_{f:x}(Cpu&);' for f in sorted(done.keys()|set(missing))]
@@ -212,8 +213,27 @@ def program(done, include):
     out += [src for src, _ in done.values()]
     out.append('void dispatch(Cpu& c,uint32_t t){switch(t){')
     out += [f'case 0x{f:x}u: f_{f:x}(c);return;' for f in done]
-    out.append('default: trap(c,t);}}')
+    out.append('default: ' + external + ';}}')
     return '\n'.join(out) + '\n'
+
+def write_shards(done, include, out, external, per=700):
+    """Split the program into several files so that the compiler does not run out of memory."""
+    missing = sorted(set().union(*(c for _, c in done.values())) - done.keys())
+    with open(f'{out}/funcs.h', 'w') as fh:
+        fh.write(f'#pragma once\n#include "{include}"\n')
+        fh.writelines(f'void f_{f:x}(Cpu&);\n' for f in sorted(done.keys() | set(missing)))
+    for old in os.listdir(out):
+        if old.endswith('.cpp'): os.remove(os.path.join(out, old))
+    bodies = [src for src, _ in done.values()]
+    for k in range(0, len(bodies), per):
+        with open(f'{out}/funcs_{k//per:02}.cpp', 'w') as fh:
+            fh.write('#include "funcs.h"\n' + '\n'.join(bodies[k:k+per]) + '\n')
+    with open(f'{out}/dispatch.cpp', 'w') as fh:
+        fh.write('#include "funcs.h"\n')
+        fh.writelines(f'void f_{f:x}(Cpu& c){{trap(c,0x{f:x}u);}}\n' for f in missing)
+        fh.write('void dispatch(Cpu& c,uint32_t t){switch(t){\n')
+        fh.writelines(f'case 0x{f:x}u: f_{f:x}(c);return;\n' for f in done)
+        fh.write('default: ' + external + ';}}\n')
 
 def translate(exe, funcs):
     pe = pefile.PE(exe); t = pe.sections[0]
@@ -228,10 +248,13 @@ def translate(exe, funcs):
 
 if __name__ == '__main__':
     funcs = {int(x, 16) for x in json.load(open(sys.argv[2]))}
+    extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'host', 'entries.txt')
+    if os.path.exists(extra):   # entry points discovered while running
+        funcs |= {int(x, 16) for x in open(extra).read().split()}
     done, why, _, _ = translate(sys.argv[1], funcs)
     os.makedirs(sys.argv[3], exist_ok=True)
     rt = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'runtime', 'cpu.h')
-    with open(f'{sys.argv[3]}/funcs.cpp', 'w') as fh: fh.write(program(done, rt))
+    write_shards(done, rt, sys.argv[3], 'external(c,t)')
     closed = set(done)
     while True:
         bad = {f for f in closed if not done[f][1] <= closed}
