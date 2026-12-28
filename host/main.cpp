@@ -3,6 +3,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
+#include <fnmatch.h>
+#include <sys/stat.h>
+#include <algorithm>
 #include <time.h>
 #include <strings.h>
 #include <cctype>
@@ -233,6 +236,27 @@ static void define(){
   def("GetDateFormatA",6,[](uint32_t*a){const char*d="28.12.2026";uint32_t n=strlen(d)+1;if(!a[5])return n;if(a[5]<n)return 0u;memcpy(g_mem+a[4],d,n);return n;});
   def("GetTimeFormatA",6,[](uint32_t*a){const char*d="12:00:00";uint32_t n=strlen(d)+1;if(!a[5])return n;if(a[5]<n)return 0u;memcpy(g_mem+a[4],d,n);return n;});
   def("DestroyWindow",1,[](uint32_t*){return 1u;});
+  // directory search: WIN32_FIND_DATAA is 320 bytes (attributes, size at 28/32, name at 44)
+  static std::map<uint32_t,std::pair<std::vector<std::string>,size_t>> finds;static std::map<uint32_t,std::string> finddir;
+  static auto fill=[](uint32_t h,uint32_t out){auto&q=finds[h];if(q.second>=q.first.size()){last_error=18;return 0u;}
+    std::string n=q.first[q.second++],full=finddir[h]+"/"+n;struct stat st{};stat(full.c_str(),&st);
+    memset(g_mem+out,0,320);wr32(out,S_ISDIR(st.st_mode)?0x10:0x80);wr32(out+32,(uint32_t)st.st_size);
+    memcpy(g_mem+out+44,n.c_str(),n.size()<259?n.size():259);return 1u;};
+  def("FindFirstFileA",2,[](uint32_t*a){std::string p=cstr(a[0]);printf("    FindFirstFileA(%.200s)\n",p.c_str());
+    for(auto&ch:p)if(ch=='\\')ch='/';if(p.find(':')!=std::string::npos){last_error=3;return 0xffffffffu;}
+    size_t cut=p.rfind('/');std::string dir=cut==std::string::npos?"":p.substr(0,cut),mask=p.substr(cut==std::string::npos?0:cut+1);
+    if(mask=="*.*")mask="*";
+    std::string real=resolve(curdir.empty()?dir:curdir+"/"+dir);std::vector<std::string> hits;
+    if(DIR*d=opendir(real.c_str())){while(dirent*e=readdir(d))if(!fnmatch(mask.c_str(),e->d_name,FNM_CASEFOLD))hits.push_back(e->d_name);closedir(d);}
+    std::sort(hits.begin(),hits.end(),[](const std::string&x,const std::string&y){return strcasecmp(x.c_str(),y.c_str())<0;});
+    if(hits.empty()){last_error=2;return 0xffffffffu;}
+    uint32_t h=file_next++;finds[h]={hits,0};finddir[h]=real;fill(h,a[1]);return h;});
+  def("FindNextFileA",2,[](uint32_t*a){return finds.count(a[0])?fill(a[0],a[1]):0u;});
+  def("FindClose",1,[](uint32_t*a){finds.erase(a[0]);finddir.erase(a[0]);return 1u;});
+  static auto systime=[](uint32_t out,bool local){time_t now=time(nullptr);tm t{};if(local)localtime_r(&now,&t);else gmtime_r(&now,&t);
+    int v[8]={t.tm_year+1900,t.tm_mon+1,t.tm_wday,t.tm_mday,t.tm_hour,t.tm_min,t.tm_sec,0};for(int i=0;i<8;i++)wr16(out+2*i,v[i]);return 0u;};
+  def("GetSystemTime",1,[](uint32_t*a){return systime(a[0],false);});
+  def("GetLocalTime",1,[](uint32_t*a){return systime(a[0],true);});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
