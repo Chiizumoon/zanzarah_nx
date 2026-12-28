@@ -44,7 +44,7 @@ static std::map<std::string,Api> api;
 static void def(const char*n,int args,std::function<uint32_t(uint32_t*)> f){api[n]={args,f};}
 static void define(){
   static uint32_t cmd,env,exe;
-  cmd=str("zanthp.exe");env=alloc(4);exe=str("C:\\ZanZarah\\System\\zanthp.exe");
+  cmd=str("zanthp.exe -zanzarah");   // the game exits without this argument, normally passed by the launcherenv=alloc(4);exe=str("C:\\ZanZarah\\System\\zanthp.exe");
   def("GetVersion",0,[](uint32_t*){return 0x0A280105u;});
   def("GetVersionExA",1,[](uint32_t*a){wr32(a[0]+4,5);wr32(a[0]+8,1);wr32(a[0]+12,2600);wr32(a[0]+16,2);return 1u;});
   def("GetCommandLineA",0,[](uint32_t*){return cmd;});
@@ -120,6 +120,21 @@ static void define(){
   def("GetTickCount",0,[](uint32_t*){timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)(t.tv_sec*1000+t.tv_nsec/1000000);});
   def("QueryPerformanceFrequency",1,[](uint32_t*a){wr<uint64_t>(a[0],1000000);return 1u;});
   def("QueryPerformanceCounter",1,[](uint32_t*a){timespec t;clock_gettime(CLOCK_MONOTONIC,&t);wr<uint64_t>(a[0],(uint64_t)t.tv_sec*1000000+t.tv_nsec/1000);return 1u;});
+  // no window or input yet: report that no key is pressed
+  def("GetAsyncKeyState",1,[](uint32_t*){return 0u;});
+  def("GetKeyState",1,[](uint32_t*){return 0u;});
+  // placeholder window system: fake handles, nothing is drawn
+  def("LoadCursorA",2,[](uint32_t*){return 0x5001u;});
+  def("LoadIconA",2,[](uint32_t*){return 0x5002u;});
+  def("GetStockObject",1,[](uint32_t*){return 0x5003u;});
+  def("RegisterClassA",1,[](uint32_t*){return 0xC001u;});
+  def("RegisterClassExA",1,[](uint32_t*){return 0xC001u;});
+  def("CreateWindowExA",12,[](uint32_t*){puts("    window requested");return 0x6000u;});
+  def("ShowWindow",2,[](uint32_t*){return 0u;});
+  def("UpdateWindow",1,[](uint32_t*){return 1u;});
+  def("SetFocus",1,[](uint32_t*){return 0u;});
+  def("GetSystemMetrics",1,[](uint32_t*a){return a[0]==0?640u:a[0]==1?480u:0u;});
+  def("ShowCursor",1,[](uint32_t*){return 0u;});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
