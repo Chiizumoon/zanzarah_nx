@@ -45,6 +45,14 @@ static std::string resolve(const std::string&p){
 }
 struct Api{int args;std::function<uint32_t(uint32_t*)> fn;};
 static std::map<std::string,Api> api;
+static Cpu* cur_cpu;
+// call a stdcall function inside the game (enumeration callbacks)
+static uint32_t guest_call(uint32_t fn,const std::vector<uint32_t>&args){
+  Cpu&c=*cur_cpu;Cpu saved=c;
+  for(size_t i=args.size();i--;){c.esp-=4;wr32(c.esp,args[i]);}
+  c.esp-=4;wr32(c.esp,0xdeadbeefu);dispatch(c,fn);
+  uint32_t r=c.eax;c=saved;return r;
+}
 static void def(const char*n,int args,std::function<uint32_t(uint32_t*)> f){api[n]={args,f};}
 // A fake COM object: guest memory holding a vtable whose slots lead back into our handlers.
 struct Method{const char*name;int args;};   // args include "this"
@@ -125,6 +133,49 @@ static void define_network(){
   api["?Now@CNetWatch@@SAAAV1@XZ"].fn=[](uint32_t*){return watch;};
   api["?GetVersionString@CNetwork@@QAEPADXZ"].fn=[](uint32_t*){return version;};
   api["?Init@CNetwork@@QAE_NU_GUID@@@Z"].fn=[](uint32_t*){return 1u;};
+}
+// DirectDraw 7: one display adapter; nothing is drawn yet
+static void define_ddraw(){
+  static const std::vector<Method> dd={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"Compact",1},{"CreateClipper",4},{"CreatePalette",5},
+    {"CreateSurface",4},{"DuplicateSurface",3},{"EnumDisplayModes",5},{"EnumSurfaces",5},{"FlipToGDISurface",1},{"GetCaps",3},
+    {"GetDisplayMode",2},{"GetFourCCCodes",3},{"GetGDISurface",2},{"GetMonitorFrequency",2},{"GetScanLine",2},{"GetVerticalBlankStatus",2},
+    {"Initialize",2},{"RestoreDisplayMode",1},{"SetCooperativeLevel",3},{"SetDisplayMode",6},{"WaitForVerticalBlank",3},
+    {"GetAvailableVidMem",4},{"GetSurfaceFromDC",3},{"RestoreAllSurfaces",1},{"TestCooperativeLevel",1},{"GetDeviceIdentifier",3},
+    {"StartModeTest",4},{"EvaluateMode",3}};
+  def("DirectDrawEnumerateA",2,[](uint32_t*a){static uint32_t d=str("Primary Display Driver"),n=str("display");guest_call(a[0],{0,d,n,a[1]});return 0u;});
+  def("DirectDrawEnumerateExA",3,[](uint32_t*a){static uint32_t d=str("Primary Display Driver"),n=str("display");guest_call(a[0],{0,d,n,a[1],0});return 0u;});
+  def("DirectDrawCreateEx",4,[](uint32_t*a){wr32(a[1],com_object("IDirectDraw7",dd));return 0u;});
+  // DDDEVICEIDENTIFIER2: two 512-byte strings followed by numeric identifiers
+  def("IDirectDraw7::GetDeviceIdentifier",3,[](uint32_t*a){memset(g_mem+a[1],0,1068);strcpy((char*)g_mem+a[1],"display");
+    strcpy((char*)g_mem+a[1]+512,"Primary Display Driver");return 0u;});
+  static const std::vector<Method> d3d={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"EnumDevices",3},{"CreateDevice",4},
+    {"CreateVertexBuffer",4},{"EnumZBufferFormats",4},{"EvictManagedTextures",1}};
+  // the only interface requested from DirectDraw so far is IDirect3D7
+  def("IDirectDraw7::QueryInterface",3,[](uint32_t*a){printf("    QueryInterface iid %08x\n",rd32(a[1]));
+    if(rd32(a[1])!=0xf5049e77u){wr32(a[2],0);return 0x80004002u;}wr32(a[2],com_object("IDirect3D7",d3d));return 0u;});
+  // D3DDEVICEDESC7 (236 bytes) of a plain hardware rasteriser
+  def("IDirect3D7::EnumDevices",3,[](uint32_t*a){static uint32_t desc=str("HAL"),name=str("Direct3D HAL"),d=alloc(236);
+    wr32(d,0x00088690);
+    for(uint32_t p:{d+4,d+60}){wr32(p,56);for(int i=1;i<14;i++)wr32(p+4*i,0xffffffffu);wr32(p+44,32);wr32(p+48,32);wr32(p+52,1);}
+    wr32(d+116,0x500);wr32(d+120,0x400);   // 16 and 32 bit colour, 16 bit depth
+    wr32(d+124,1);wr32(d+128,1);wr32(d+132,2048);wr32(d+136,2048);wr32(d+140,2048);wr32(d+144,2048);wr32(d+148,1);
+    wr32(d+176,8);wr32(d+180,0x3ffffff);wr16(d+184,8);wr16(d+186,2);wr32(d+188,8);
+    static const uint8_t hal[16]={0xe0,0x3d,0xe6,0x84,0xaa,0x46,0xcf,0x11,0x81,0x6f,0x00,0x00,0xc0,0x20,0x15,0x6e};
+    memcpy(g_mem+d+196,hal,16);guest_call(a[1],{desc,name,d,a[2]});return 0u;});
+  def("IDirect3D7::EnumZBufferFormats",4,[](uint32_t*a){static uint32_t pf=alloc(32);wr32(pf,32);wr32(pf+4,0x400);wr32(pf+12,16);wr32(pf+20,0xffff);
+    guest_call(a[2],{pf,a[3]});return 0u;});
+  def("IDirectDraw7::EnumDisplayModes",5,[](uint32_t*a){uint32_t d=alloc(124);
+    for(auto m:{std::make_pair(640,480),std::make_pair(800,600),std::make_pair(1024,768)})for(int bpp:{16,32}){
+      memset(g_mem+d,0,124);wr32(d,124);wr32(d+4,0x141e);wr32(d+8,m.second);wr32(d+12,m.first);wr32(d+16,m.first*bpp/8);wr32(d+24,60);
+      wr32(d+72,32);wr32(d+76,0x40);wr32(d+84,bpp);wr32(d+88,bpp==16?0xf800:0xff0000);wr32(d+92,bpp==16?0x7e0:0xff00);wr32(d+96,bpp==16?0x1f:0xff);
+      if(!guest_call(a[4],{d,a[3]}))return 0u;}
+    return 0u;});
+  def("IDirectDraw7::GetAvailableVidMem",4,[](uint32_t*a){for(int i=2;i<4;i++)if(a[i])wr32(a[i],64u<<20);return 0u;});
+  // DDCAPS: the caller sets the size; report 3D, blits, colour keys and windowed rendering
+  def("IDirectDraw7::GetCaps",3,[](uint32_t*a){for(int i=1;i<3;i++)if(a[i]){uint32_t n=rd32(a[i]);if(n<68||n>512)continue;
+    memset(g_mem+a[i]+4,0,n-4);wr32(a[i]+4,0x04400241);wr32(a[i]+8,0x00080000);wr32(a[i]+60,64u<<20);wr32(a[i]+64,64u<<20);}return 0u;});
+  ok("IDirect3D7::Release",1);
+  ok("IDirectDraw7::Release",1);ok("IDirectDraw7::SetCooperativeLevel",3);ok("IDirectDraw7::SetDisplayMode",6);ok("IDirectDraw7::RestoreDisplayMode",1);
 }
 static void define(){
   static uint32_t cmd,env,exe;
@@ -273,7 +324,7 @@ void external(Cpu&c,uint32_t t){
   if(it==api.end()){printf("STOP: import not implemented: %s (called from %08x)\n",names[k].c_str(),rd32(c.esp));exit(3);}
   uint32_t a[12];for(int i=0;i<it->second.args;i++)a[i]=rd32(c.esp+4+4*i);
   printf("  api %s\n",names[k].c_str());
-  c.eax=it->second.fn(a);c.esp+=4+4*it->second.args;
+  cur_cpu=&c;c.eax=it->second.fn(a);c.esp+=4+4*it->second.args;
 }
 
 int main(int argc,char**argv){
@@ -298,6 +349,7 @@ int main(int argc,char**argv){
   if(argc>2)gamedir=argv[2];
   define();
   define_dinput();
+  define_ddraw();
   define_network();
   Cpu c={};c.esp=STACK_TOP-16;c.fs=TEB;
   wr32(TEB,0xffffffffu);wr32(TEB+4,STACK_TOP);wr32(TEB+8,STACK_TOP-0x100000);wr32(TEB+0x18,TEB);
