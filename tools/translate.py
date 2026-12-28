@@ -11,7 +11,7 @@ for r in ('eax','ecx','edx','ebx'):
 for r in ('esp','ebp','esi','edi'): SUB[r[1:]]=(r,0,2)
 CC = {'e':'c.zf','z':'c.zf','ne':'!c.zf','nz':'!c.zf','b':'c.cf','ae':'!c.cf','be':'(c.cf||c.zf)',
       'a':'(!c.cf&&!c.zf)','s':'c.sf','ns':'!c.sf','l':'(c.sf!=c.of)','ge':'(c.sf==c.of)',
-      'le':'(c.zf||c.sf!=c.of)','g':'(!c.zf&&c.sf==c.of)','o':'c.of','no':'!c.of'}
+      'le':'(c.zf||c.sf!=c.of)','g':'(!c.zf&&c.sf==c.of)','o':'c.of','no':'!c.of','p':'c.pf','np':'!c.pf'}
 
 class Unsupported(Exception): pass
 
@@ -57,8 +57,64 @@ class Tr:
         if kind in (0xa6,0xae): stop = 'if(c.zf) break;' if rp == 0xf2 else 'if(!c.zf) break;'
         return f'while(c.ecx){{{body}c.ecx--;{stop}}}'
 
+    def fpu(s):
+        i = s.i; op = i.opcode[0]; mr = i.modrm; g = (mr >> 3) & 7; n = mr & 7
+        AR = {0:'{a}+{b}',1:'{a}*{b}',4:'{a}-{b}',5:'{b}-{a}',6:'{a}/{b}',7:'{b}/{a}'}
+        bad = Unsupported('x87 '+i.mnemonic)
+        if mr < 0xc0:
+            a = s.addr(i.operands[0])
+            if op in (0xd8,0xdc,0xda,0xde):
+                src = {0xd8:f'ldf32({a})',0xdc:f'ldf64({a})',0xda:f'(double)(int32_t)rd32({a})',0xde:f'(double)(int16_t)rd16({a})'}[op]
+                if g in (2,3): return f'fcom_(c,ST(c,0),{src});' + ('fpop(c);' if g == 3 else '')
+                return f'ST(c,0)=pc(c,{AR[g].format(a="ST(c,0)",b=src)});'
+            T = {(0xd9,0):f'fpush(c,ldf32({a}));', (0xd9,2):f'stf32({a},ST(c,0));', (0xd9,3):f'stf32({a},ST(c,0));fpop(c);',
+                 (0xd9,5):f'c.cw=rd16({a});', (0xd9,7):f'wr16({a},c.cw);',
+                 (0xdd,0):f'fpush(c,ldf64({a}));', (0xdd,2):f'stf64({a},ST(c,0));', (0xdd,3):f'stf64({a},ST(c,0));fpop(c);',
+                 (0xdd,7):f'wr16({a},fsw(c));',
+                 (0xdb,0):f'fpush(c,(double)(int32_t)rd32({a}));', (0xdb,2):f'wr32({a},(uint32_t)fist(c,32));',
+                 (0xdb,3):f'wr32({a},(uint32_t)fist(c,32));fpop(c);',
+                 (0xdf,0):f'fpush(c,(double)(int16_t)rd16({a}));', (0xdf,2):f'wr16({a},(uint32_t)fist(c,16));',
+                 (0xdf,3):f'wr16({a},(uint32_t)fist(c,16));fpop(c);',
+                 (0xdf,5):f'fpush(c,(double)rd<int64_t>({a}));', (0xdf,7):f'wr<int64_t>({a},fist(c,64));fpop(c);'}
+            if (op,g) in T: return T[(op,g)]
+            raise bad
+        if op == 0xd8:
+            if g in (2,3): return f'fcom_(c,ST(c,0),ST(c,{n}));' + ('fpop(c);' if g == 3 else '')
+            return f'ST(c,0)=pc(c,{AR[g].format(a="ST(c,0)",b=f"ST(c,{n})")});'
+        if op in (0xdc,0xde):
+            if op == 0xde and mr == 0xd9: return 'fcom_(c,ST(c,0),ST(c,1));fpop(c);fpop(c);'
+            if g in (2,3): raise bad
+            # reversed register forms: /4 is fsubr, /5 is fsub
+            e = {0:'{d}+{s}',1:'{d}*{s}',4:'{s}-{d}',5:'{d}-{s}',6:'{s}/{d}',7:'{d}/{s}'}[g].format(d=f'ST(c,{n})',s='ST(c,0)')
+            return f'ST(c,{n})=pc(c,{e});' + ('fpop(c);' if op == 0xde else '')
+        if op == 0xd9:
+            if g == 0: return f'{{double v=ST(c,{n});fpush(c,v);}}'
+            if g == 1: return f'std::swap(ST(c,0),ST(c,{n}));'
+            one = {0xd0:'', 0xe0:'ST(c,0)=-ST(c,0);', 0xe1:'ST(c,0)=std::fabs(ST(c,0));', 0xe4:'fcom_(c,ST(c,0),0.0);',
+              0xe8:'fpush(c,1.0);', 0xe9:'fpush(c,3.3219280948873622);', 0xea:'fpush(c,1.4426950408889634);',
+              0xeb:'fpush(c,3.141592653589793);', 0xec:'fpush(c,0.30102999566398120);', 0xed:'fpush(c,0.69314718055994531);',
+              0xee:'fpush(c,0.0);', 0xf0:'ST(c,0)=std::expm1(ST(c,0)*0.69314718055994531);',
+              0xf1:'ST(c,1)=ST(c,1)*std::log2(ST(c,0));fpop(c);', 0xf2:'ST(c,0)=std::tan(ST(c,0));fpush(c,1.0);c.sw&=~0x400;',
+              0xf3:'ST(c,1)=std::atan2(ST(c,1),ST(c,0));fpop(c);', 0xf8:'ST(c,0)=std::fmod(ST(c,0),ST(c,1));c.sw&=~0x400;',
+              0xfa:'ST(c,0)=pc(c,std::sqrt(ST(c,0)));', 0xfb:'{double v=ST(c,0);ST(c,0)=std::sin(v);fpush(c,std::cos(v));}c.sw&=~0x400;',
+              0xfc:'ST(c,0)=fround(c,ST(c,0));', 0xfd:'ST(c,0)=std::ldexp(ST(c,0),(int)std::trunc(ST(c,1)));',
+              0xfe:'ST(c,0)=std::sin(ST(c,0));c.sw&=~0x400;', 0xff:'ST(c,0)=std::cos(ST(c,0));c.sw&=~0x400;'}
+            if mr in one: return one[mr]
+            raise bad
+        if op == 0xdd:
+            if g == 0: return ''
+            if g in (2,3): return f'ST(c,{n})=ST(c,0);' + ('fpop(c);' if g == 3 else '')
+            if g in (4,5): return f'fcom_(c,ST(c,0),ST(c,{n}));' + ('fpop(c);' if g == 5 else '')
+        if op == 0xda and mr == 0xe9: return 'fcom_(c,ST(c,0),ST(c,1));fpop(c);fpop(c);'
+        if op == 0xdb and mr == 0xe2: return 'c.sw&=0x7f00;'
+        if op == 0xdb and mr == 0xe3: return 'c.sw=0;c.cw=0x37f;c.top=0;'
+        if op == 0xdf and mr == 0xe0: return 'c.eax=(c.eax&0xffff0000u)|fsw(c);'
+        raise bad
+
     def emit(s, funcs):
         i = s.i; m = i.mnemonic; o = i.operands
+        if 0xd8 <= i.opcode[0] <= 0xdf: return s.fpu()
+        if m == 'sahf': return '{uint32_t h=c.eax>>8;c.sf=h&0x80;c.zf=h&0x40;c.pf=h&4;c.cf=h&1;}'
         if m == 'int3': return 'trap(c,0);'
         if m in ('nop','cld','wait'): return ''
         if i.opcode[0] in (0xa4,0xa5,0xa6,0xa7,0xaa,0xab,0xae,0xaf): return s.string()
