@@ -2,7 +2,7 @@
 SRC := $(wildcard generated/*.cpp) host/main.cpp
 OBJ := $(SRC:%.cpp=build/obj/%.o)
 build/host: $(OBJ)
-	$(CXX) $^ -o $@
+	$(CXX) -rdynamic $^ -o $@
 build/obj/%.o: %.cpp runtime/cpu.h
 	@mkdir -p $(dir $@)
 	$(CXX) -O0 -c $< -o $@

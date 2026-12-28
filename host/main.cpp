@@ -7,6 +7,9 @@
 #include <sys/stat.h>
 #include <algorithm>
 #include <time.h>
+#include <signal.h>
+#include <execinfo.h>
+#include <unistd.h>
 #include <strings.h>
 #include <cctype>
 #include <string>
@@ -15,13 +18,13 @@
 #include <functional>
 #include <sys/mman.h>
 uint8_t* g_mem;
-static const uint32_t SPACE=0x20000000, STACK_TOP=0x1FF00000, TEB=0x1FF10000, IMPORTS=0xF0000000;
+static const uint32_t SPACE=0x60000000, STACK_TOP=0x5FF00000, TEB=0x5FF10000, IMPORTS=0xF0000000;
 static uint32_t heap_next=0x10000000, last_error=0, tls[1088], tls_next=1;
 static std::map<uint32_t,uint32_t> sizes;
 static std::vector<std::string> names;
 
 static uint32_t alloc(uint32_t n){uint32_t a=heap_next,step=(n+31)&~15u;
-  if(n>0x0E000000||a+step>0x1E000000){return 0;}heap_next+=step;sizes[a]=n;memset(g_mem+a,0,n);return a;}
+  if(n>0x20000000||a+step>0x58000000){printf("ALLOC FAILED: %u bytes, heap used %u\n",n,heap_next-0x10000000);return 0;}heap_next+=step;sizes[a]=n;memset(g_mem+a,0,n);return a;}
 static uint32_t str(const std::string&s){uint32_t a=alloc(s.size()+2);memcpy(g_mem+a,s.data(),s.size());return a;}
 static const char* cstr(uint32_t a){return (const char*)g_mem+a;}
 
@@ -45,6 +48,11 @@ static std::string resolve(const std::string&p){
 }
 struct Api{int args;std::function<uint32_t(uint32_t*)> fn;};
 static std::map<std::string,Api> api;
+// .rdata (including the import table) is read-only on Windows too: report whoever writes there
+static void on_fault(int,siginfo_t*si,void*){
+  printf("FAULT at guest %08lx\n",(unsigned long)((uint8_t*)si->si_addr-g_mem));fflush(stdout);
+  void*bt[12];int n=backtrace(bt,12);backtrace_symbols_fd(bt,n,1);_exit(7);
+}
 static Cpu* cur_cpu;
 // call a stdcall function inside the game (enumeration callbacks)
 static uint32_t guest_call(uint32_t fn,const std::vector<uint32_t>&args){
@@ -412,12 +420,26 @@ static void define(){
   def("LoadStringA",4,[](uint32_t*a){return load_string(a[1],a[2],a[3]);});
   // dialogs are not shown: log the template and answer IDOK
   def("DialogBoxParamA",5,[](uint32_t*a){printf("    DialogBox template %u, procedure %08x -> OK\n",a[1],a[3]);return 1u;});
+  // window bookkeeping: one fake window, no messages arrive yet
+  static std::map<int,uint32_t> winlong;
+  def("SetWindowLongA",3,[](uint32_t*a){uint32_t old=winlong[(int)a[1]];winlong[(int)a[1]]=a[2];return old;});
+  def("GetWindowLongA",2,[](uint32_t*a){return winlong[(int)a[1]];});
+  def("SetWindowPos",7,[](uint32_t*){return 1u;});
+  def("MoveWindow",6,[](uint32_t*){return 1u;});
+  def("AdjustWindowRect",3,[](uint32_t*){return 1u;});
+  def("GetClientRect",2,[](uint32_t*a){wr32(a[1],0);wr32(a[1]+4,0);wr32(a[1]+8,640);wr32(a[1]+12,480);return 1u;});
+  def("GetWindowRect",2,[](uint32_t*a){wr32(a[1],0);wr32(a[1]+4,0);wr32(a[1]+8,640);wr32(a[1]+12,480);return 1u;});
+  def("ClientToScreen",2,[](uint32_t*){return 1u;});
+  def("PeekMessageA",5,[](uint32_t*){return 0u;});
+  def("TranslateMessage",1,[](uint32_t*){return 0u;});
+  def("DispatchMessageA",1,[](uint32_t*){return 0u;});
+  def("Sleep",1,[](uint32_t*a){usleep(a[0]>100?100000:a[0]*1000);return 0u;});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
 void external(Cpu&c,uint32_t t){
   uint32_t k=(t-IMPORTS)/4;
-  if(t<IMPORTS||k>=names.size()){printf("STOP: indirect call to unknown address %08x\n",t);exit(2);}
+  if(t<IMPORTS||k>=names.size()){printf("STOP: indirect call to unknown address %08x (called from %08x)\n",t,rd32(c.esp));exit(2);}
   // Miles sound system, silent for now. "_AIL_name@N" takes N bytes of arguments (stdcall)
   size_t at=names[k].rfind('@');
   if(names[k].rfind("_AIL_",0)==0&&at!=std::string::npos&&!api.count(names[k])){
@@ -452,6 +474,10 @@ int main(int argc,char**argv){
       wr32(iat,IMPORTS+4*names.size());names.push_back(n);}}
   if(argc>2)gamedir=argv[2];
   rsrc_base=base+u32(opt+112);
+  {struct sigaction sa{};sa.sa_sigaction=on_fault;sa.sa_flags=SA_SIGINFO;sigaction(SIGSEGV,&sa,nullptr);
+   size_t h=opt+u16(pe+20);for(uint32_t i=0;i<u16(pe+6);i++,h+=40)if(!memcmp(&file[h],".rdata",6)){
+     uint32_t va=base+u32(h+12),end=va+u32(h+8);va=(va+4095)&~4095u;end&=~4095u;
+     uint32_t iat=base+u32(opt+96+12*8);va=iat&~4095u;mprotect(g_mem+va,end-va,PROT_READ);}}
   define();
   define_dinput();
   define_ddraw();
