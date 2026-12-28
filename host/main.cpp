@@ -42,6 +42,43 @@ static std::string resolve(const std::string&p){
 struct Api{int args;std::function<uint32_t(uint32_t*)> fn;};
 static std::map<std::string,Api> api;
 static void def(const char*n,int args,std::function<uint32_t(uint32_t*)> f){api[n]={args,f};}
+// A fake COM object: guest memory holding a vtable whose slots lead back into our handlers.
+struct Method{const char*name;int args;};   // args include "this"
+static uint32_t com_object(const std::string&iface,const std::vector<Method>&methods){
+  uint32_t vt=alloc(4*methods.size()),obj=alloc(4);wr32(obj,vt);
+  for(size_t i=0;i<methods.size();i++){
+    std::string n=iface+"::"+methods[i].name;
+    if(!api.count(n)){std::string copy=n;api[n]={methods[i].args,[copy](uint32_t*){printf("  unimplemented method %s\n",copy.c_str());exit(6);return 0u;}};}
+    wr32(vt+4*i,IMPORTS+4*names.size());names.push_back(n);
+  }
+  return obj;
+}
+static void ok(const char*n,int args){api[n]={args,[](uint32_t*){return 0u;}};}   // S_OK, no effect
+
+// DirectInput 7 with a keyboard and mouse that never report anything
+static void define_dinput(){
+  static const std::vector<Method> device={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetCapabilities",2},{"EnumObjects",4},
+    {"GetProperty",3},{"SetProperty",3},{"Acquire",1},{"Unacquire",1},{"GetDeviceState",3},{"GetDeviceData",5},{"SetDataFormat",2},
+    {"SetEventNotification",2},{"SetCooperativeLevel",3},{"GetObjectInfo",4},{"GetDeviceInfo",2},{"RunControlPanel",3},{"Initialize",4},
+    {"CreateEffect",5},{"EnumEffects",4},{"GetEffectInfo",3},{"GetForceFeedbackState",2},{"SendForceFeedbackCommand",2},
+    {"EnumCreatedEffectObjects",4},{"Escape",2},{"Poll",1},{"SendDeviceData",5}};
+  static const std::vector<Method> input={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"CreateDevice",4},{"EnumDevices",5},
+    {"GetDeviceStatus",2},{"RunControlPanel",3},{"Initialize",4},{"FindDevice",4},{"CreateDeviceEx",5}};
+  def("DirectInputCreateEx",5,[](uint32_t*a){wr32(a[3],com_object("IDirectInput7",input));return 0u;});
+  def("IDirectInput7::CreateDevice",4,[](uint32_t*a){wr32(a[2],com_object("IDirectInputDevice7",device));return 0u;});
+  def("IDirectInput7::CreateDeviceEx",5,[](uint32_t*a){wr32(a[3],com_object("IDirectInputDevice7",device));return 0u;});
+  def("IDirectInput7::EnumDevices",5,[](uint32_t*){return 0u;});   // no joysticks
+  ok("IDirectInput7::Release",1);
+  ok("IDirectInputDevice7::Release",1);ok("IDirectInputDevice7::Acquire",1);ok("IDirectInputDevice7::Unacquire",1);
+  ok("IDirectInputDevice7::SetDataFormat",2);ok("IDirectInputDevice7::SetCooperativeLevel",3);ok("IDirectInputDevice7::SetProperty",3);
+  ok("IDirectInputDevice7::SetEventNotification",2);ok("IDirectInputDevice7::Poll",1);
+  def("IDirectInputDevice7::GetProperty",3,[](uint32_t*a){if(rd32(a[2])>=20)wr32(a[2]+16,0);return 0u;});
+  // DIDEVCAPS: report an attached device with no special features; keep the size set by the caller
+  def("IDirectInputDevice7::GetCapabilities",2,[](uint32_t*a){uint32_t n=rd32(a[1]);if(n>=24&&n<=64){memset(g_mem+a[1]+4,0,n-4);wr32(a[1]+4,1);}return 0u;});
+  ok("IDirectInputDevice7::EnumObjects",4);   // the device exposes no objects, so the callback is never called
+  def("IDirectInputDevice7::GetDeviceState",3,[](uint32_t*a){if(a[1]<=4096)memset(g_mem+a[2],0,a[1]);return 0u;});
+  def("IDirectInputDevice7::GetDeviceData",5,[](uint32_t*a){if(a[3])wr32(a[3],0);return 0u;});
+}
 static void define(){
   static uint32_t cmd,env,exe;
   cmd=str("zanthp.exe -zanzarah");   // the game exits without this argument, normally passed by the launcherenv=alloc(4);exe=str("C:\\ZanZarah\\System\\zanthp.exe");
@@ -135,6 +172,9 @@ static void define(){
   def("SetFocus",1,[](uint32_t*){return 0u;});
   def("GetSystemMetrics",1,[](uint32_t*a){return a[0]==0?640u:a[0]==1?480u:0u;});
   def("ShowCursor",1,[](uint32_t*){return 0u;});
+  // writes are only shown in the console, nothing on disk is changed
+  def("WriteFile",5,[](uint32_t*a){if((uint64_t)a[1]+a[2]<=SPACE)printf("    game writes: %.*s\n",(int)(a[2]<400?a[2]:400),cstr(a[1]));
+    if(a[3])wr32(a[3],a[2]);return 1u;});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
@@ -175,6 +215,7 @@ int main(int argc,char**argv){
       wr32(iat,IMPORTS+4*names.size());names.push_back(n);}}
   if(argc>2)gamedir=argv[2];
   define();
+  define_dinput();
   Cpu c={};c.esp=STACK_TOP-16;c.fs=TEB;
   wr32(TEB,0xffffffffu);wr32(TEB+4,STACK_TOP);wr32(TEB+8,STACK_TOP-0x100000);wr32(TEB+0x18,TEB);
   wr32(c.esp,0xdeadbeefu);
