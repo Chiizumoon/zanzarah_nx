@@ -36,6 +36,11 @@ template<int N> static inline uint32_t adc_(Cpu&c,uint32_t a,uint32_t b){uint32_
   c.of=((~(a^b)&(a^r))>>(N-1))&1;c.cf=w>m;zs<N>(c,r);return r;}
 template<int N> static inline uint32_t sbb_(Cpu&c,uint32_t a,uint32_t b){uint32_t m=mask<N>();a&=m;b&=m;uint32_t k=c.cf,r=(a-b-k)&m;
   c.of=(((a^b)&(a^r))>>(N-1))&1;c.cf=(uint64_t)a<(uint64_t)b+k;zs<N>(c,r);return r;}
+// rotate through carry: one bit at a time; OF is defined only for a count of 1
+template<int N> static inline uint32_t rcl_(Cpu&c,uint32_t a,uint32_t n){a&=mask<N>();n=(n&31)%(N+1);if(!n)return a;
+  for(uint32_t i=0;i<n;i++){bool out=(a>>(N-1))&1;a=((a<<1)|c.cf)&mask<N>();c.cf=out;}c.of=((a>>(N-1))&1)^c.cf;return a;}
+template<int N> static inline uint32_t rcr_(Cpu&c,uint32_t a,uint32_t n){a&=mask<N>();n=(n&31)%(N+1);if(!n)return a;
+  c.of=((a>>(N-1))&1)^c.cf;for(uint32_t i=0;i<n;i++){bool out=a&1;a=(a>>1)|((uint32_t)c.cf<<(N-1));c.cf=out;}return a;}
 static inline int64_t sx(uint32_t v,int n){return n==32?(int64_t)(int32_t)v:(int64_t)(int16_t)v;}
 template<int N> static inline uint32_t imul_(Cpu&c,uint32_t a,uint32_t b){int64_t w=sx(a,N)*sx(b,N);uint32_t r=(uint32_t)w&mask<N>();
   c.cf=c.of=w!=sx(r,N);return r;}

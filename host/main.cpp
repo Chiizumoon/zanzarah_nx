@@ -134,6 +134,47 @@ static void define_network(){
   api["?GetVersionString@CNetwork@@QAEPADXZ"].fn=[](uint32_t*){return version;};
   api["?Init@CNetwork@@QAE_NU_GUID@@@Z"].fn=[](uint32_t*){return 1u;};
 }
+// Surfaces live in guest memory so that the game can lock and fill them.
+struct Surface{uint32_t w,h,bpp,pitch,pixels,caps,back;};
+static std::map<uint32_t,Surface> surfaces;
+static uint32_t mode_w=640,mode_h=480,mode_bpp=16;
+static uint32_t make_surface(uint32_t w,uint32_t h,uint32_t bpp,uint32_t caps);
+static void fill_desc(const Surface&s,uint32_t d){   // DDSURFACEDESC2
+  memset(g_mem+d,0,124);wr32(d,124);wr32(d+4,0x100f);wr32(d+8,s.h);wr32(d+12,s.w);wr32(d+16,s.pitch);wr32(d+36,s.pixels);
+  wr32(d+72,32);wr32(d+76,0x40);wr32(d+84,s.bpp);wr32(d+88,s.bpp==16?0xf800:0xff0000);wr32(d+92,s.bpp==16?0x7e0:0xff00);
+  wr32(d+96,s.bpp==16?0x1f:0xff);wr32(d+104,s.caps);
+}
+static uint32_t make_surface(uint32_t w,uint32_t h,uint32_t bpp,uint32_t caps){
+  static const char*n[]={"QueryInterface","AddRef","Release","AddAttachedSurface","AddOverlayDirtyRect","Blt","BltBatch","BltFast",
+    "DeleteAttachedSurface","EnumAttachedSurfaces","EnumOverlayZOrders","Flip","GetAttachedSurface","GetBltStatus","GetCaps","GetClipper",
+    "GetColorKey","GetDC","GetFlipStatus","GetOverlayPosition","GetPalette","GetPixelFormat","GetSurfaceDesc","Initialize","IsLost","Lock",
+    "ReleaseDC","Restore","SetClipper","SetColorKey","SetOverlayPosition","SetPalette","Unlock","UpdateOverlay","UpdateOverlayDisplay",
+    "UpdateOverlayZOrder","GetDDInterface","PageLock","PageUnlock","SetSurfaceDesc","SetPrivateData","GetPrivateData","FreePrivateData",
+    "GetUniquenessValue","ChangeUniquenessValue","SetPriority","GetPriority","SetLOD","GetLOD"};
+  static const int args[]={3,1,1,2,2,6,4,6,3,3,4,3,3,2,2,2,3,2,2,3,2,2,2,3,1,5,2,1,2,3,3,2,2,6,2,3,2,2,2,3,5,4,2,2,1,2,2,2,2};
+  std::vector<Method> m;for(int i=0;i<49;i++)m.push_back({n[i],args[i]});
+  if(!w||!h){w=mode_w;h=mode_h;}
+  if(!bpp)bpp=mode_bpp;
+  uint32_t pitch=(w*((bpp+7)/8)+3)&~3u,obj=com_object("IDirectDrawSurface7",m);
+  surfaces[obj]={w,h,bpp,pitch,alloc(pitch*h),caps,0};return obj;
+}
+static void define_surfaces(){
+  def("IDirectDraw7::CreateSurface",4,[](uint32_t*a){uint32_t d=a[1],fl=rd32(d+4),caps=rd32(d+104);
+    uint32_t h=(fl&2)?rd32(d+8):0,w=(fl&4)?rd32(d+12):0,bpp=(fl&0x1000)?rd32(d+84):0;
+    if(w>4096||h>4096)return 0x80070057u;
+    uint32_t obj=make_surface(w,h,bpp,caps);
+    if(caps&8)surfaces[obj].back=make_surface(w,h,bpp,(caps&~0x200u)|4);   // flip chain
+    printf("    CreateSurface %ux%u %u bpp caps %08x\n",surfaces[obj].w,surfaces[obj].h,surfaces[obj].bpp,caps);
+    wr32(a[2],obj);return 0u;});
+  def("IDirectDrawSurface7::GetAttachedSurface",3,[](uint32_t*a){uint32_t b=surfaces[a[0]].back;wr32(a[2],b);return b?0u:0x887600ffu;});
+  def("IDirectDrawSurface7::Lock",5,[](uint32_t*a){fill_desc(surfaces[a[0]],a[2]);return 0u;});
+  def("IDirectDrawSurface7::GetSurfaceDesc",2,[](uint32_t*a){fill_desc(surfaces[a[0]],a[1]);return 0u;});
+  def("IDirectDrawSurface7::GetPixelFormat",2,[](uint32_t*a){uint32_t d=alloc(124);fill_desc(surfaces[a[0]],d);memcpy(g_mem+a[1],g_mem+d+72,32);return 0u;});
+  for(auto&p:std::initializer_list<std::pair<const char*,int>>{{"Unlock",2},{"Release",1},{"IsLost",1},{"Restore",1},{"SetClipper",2},
+      {"SetColorKey",3},{"Blt",6},{"BltFast",6},{"Flip",3},{"AddAttachedSurface",2}}){
+    static std::vector<std::string> keep;keep.reserve(32);keep.push_back(std::string("IDirectDrawSurface7::")+p.first);ok(keep.back().c_str(),p.second);}
+}
+
 // DirectDraw 7: one display adapter; nothing is drawn yet
 static void define_ddraw(){
   static const std::vector<Method> dd={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"Compact",1},{"CreateClipper",4},{"CreatePalette",5},
@@ -175,7 +216,25 @@ static void define_ddraw(){
   def("IDirectDraw7::GetCaps",3,[](uint32_t*a){for(int i=1;i<3;i++)if(a[i]){uint32_t n=rd32(a[i]);if(n<68||n>512)continue;
     memset(g_mem+a[i]+4,0,n-4);wr32(a[i]+4,0x04400241);wr32(a[i]+8,0x00080000);wr32(a[i]+60,64u<<20);wr32(a[i]+64,64u<<20);}return 0u;});
   ok("IDirect3D7::Release",1);
-  ok("IDirectDraw7::Release",1);ok("IDirectDraw7::SetCooperativeLevel",3);ok("IDirectDraw7::SetDisplayMode",6);ok("IDirectDraw7::RestoreDisplayMode",1);
+  ok("IDirectDraw7::Release",1);ok("IDirectDraw7::SetCooperativeLevel",3);def("IDirectDraw7::SetDisplayMode",6,[](uint32_t*a){mode_w=a[1];mode_h=a[2];mode_bpp=a[3];printf("    SetDisplayMode %ux%ux%u\n",a[1],a[2],a[3]);return 0u;});ok("IDirectDraw7::RestoreDisplayMode",1);
+}
+static uint32_t rsrc_base;   // guest address of the resource directory
+static uint32_t res_entry(uint32_t dir,uint32_t id){
+  uint32_t named=rd16(dir+12),ids=rd16(dir+14);
+  for(uint32_t i=0;i<named+ids;i++){uint32_t e=dir+16+8*i;if(id==0xffffffffu||rd32(e)==id)return rd32(e+4);}
+  return 0;
+}
+// string tables (type 6): blocks of 16 length-prefixed UTF-16 strings
+static uint32_t load_string(uint32_t id,uint32_t out,uint32_t max){
+  if(!max)return 0;wr8(out,0);
+  uint32_t t=res_entry(rsrc_base,6);if(!t)return 0;
+  uint32_t b=res_entry(rsrc_base+(t&0x7fffffffu),id/16+1);if(!b)return 0;
+  uint32_t l=res_entry(rsrc_base+(b&0x7fffffffu),0xffffffffu);if(!l)return 0;
+  uint32_t p=0x400000+rd32(rsrc_base+l);
+  for(uint32_t i=0;i<id%16;i++)p+=2+2*rd16(p);
+  uint32_t n=rd16(p);if(n>=max)n=max-1;
+  for(uint32_t i=0;i<n;i++)wr8(out+i,rd16(p+2+2*i));
+  wr8(out+n,0);return n;
 }
 static void define(){
   static uint32_t cmd,env,exe;
@@ -308,6 +367,9 @@ static void define(){
     int v[8]={t.tm_year+1900,t.tm_mon+1,t.tm_wday,t.tm_mday,t.tm_hour,t.tm_min,t.tm_sec,0};for(int i=0;i<8;i++)wr16(out+2*i,v[i]);return 0u;};
   def("GetSystemTime",1,[](uint32_t*a){return systime(a[0],false);});
   def("GetLocalTime",1,[](uint32_t*a){return systime(a[0],true);});
+  def("LoadStringA",4,[](uint32_t*a){return load_string(a[1],a[2],a[3]);});
+  // dialogs are not shown: log the template and answer IDOK
+  def("DialogBoxParamA",5,[](uint32_t*a){printf("    DialogBox template %u, procedure %08x -> OK\n",a[1],a[3]);return 1u;});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
@@ -347,9 +409,11 @@ int main(int argc,char**argv){
       std::string n=(v&0x80000000u)?std::string(cstr(base+rd32(d+12)))+" ord"+std::to_string(v&0xffff):std::string(cstr(base+v+2));
       wr32(iat,IMPORTS+4*names.size());names.push_back(n);}}
   if(argc>2)gamedir=argv[2];
+  rsrc_base=base+u32(opt+112);
   define();
   define_dinput();
   define_ddraw();
+  define_surfaces();
   define_network();
   Cpu c={};c.esp=STACK_TOP-16;c.fs=TEB;
   wr32(TEB,0xffffffffu);wr32(TEB+4,STACK_TOP);wr32(TEB+8,STACK_TOP-0x100000);wr32(TEB+0x18,TEB);

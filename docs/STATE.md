@@ -5,11 +5,12 @@
 - пройдены конфиги и создание окна (окно и ввод — заглушки, ничего не рисуется)
 - звук Miles, ввод DirectInput и сеть HCNetR заменены заглушками (игра ждёт версию сети 1.0.4)
 - читаются все таблицы Data/_fb0x00-06.fbs; начаты заглушки DirectDraw7 и Direct3D7
-- отвечаем на EnumDevices, видеопамять и GetCaps; остановка: IDirectDraw7::CreateSurface
+- DirectDraw: поверхности и режим 640x480x16; добавлены rcl/rcr, LoadStringA; диалог 123 пропускается с ответом OK
+- остановка: IDirect3D7::CreateDevice
 - difftest.py после изменений анализа и строковых инструкций НЕ запускался
 - сборки под Switch нет
 
 ## Дальше
-1. Поверхности DirectDraw (CreateSurface, Lock, Blt, Flip), затем настоящая отрисовка через SDL2/OpenGL.
+1. IDirect3DDevice7, затем вывод кадра через SDL2 и отрисовка через OpenGL.
 2. Настоящее окно и графика на ПК (SDL2/OpenGL), ввод.
 3. Звук, видео; сборка под Switch.

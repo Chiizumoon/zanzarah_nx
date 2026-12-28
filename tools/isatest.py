@@ -14,7 +14,7 @@ CASES = {
  'shl':('d3e0','sh'),'shr':('d3e8','sh'),'sar':('d3f8','sh'),
  'shl8':('d2e0','sh8'),'shr8':('d2e8','sh8'),'sar8':('d2f8','sh8'),
  'imul2':('0fafc3',CF_OF),'imul3':('6bc3f9',CF_OF),'mul':('f7e3',CF_OF),'imul1':('f7eb',CF_OF),
- 'div':('f7f3',0),'idiv':('f7fb',0),'setl':('0f9cc0',ZSCO),'xchg':('87d9',ZSCO),
+ 'rcr1':('d1d8',0x801),'rcl1':('d1d0',0x801),'rcr':('d3d8',1),'rcl':('d3d0',1),'div':('f7f3',0),'idiv':('f7fb',0),'setl':('0f9cc0',ZSCO),'xchg':('87d9',ZSCO),
 }
 md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32); md.detail = True
 src = ['#include "%s/runtime/cpu.h"' % os.path.abspath('.'), 'uint8_t* g_mem; void dispatch(Cpu&,uint32_t){}']

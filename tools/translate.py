@@ -123,6 +123,9 @@ class Tr:
             f = 'shl' if m == 'sal' else m
             n = s.get(o[1]) if len(o) > 1 else '1u'
             return s.set(o[0], f'{f}_<{o[0].size*8}>(c,{s.get(o[0])},{n})')
+        if m in ('rcl','rcr'):
+            n = s.get(o[1]) if len(o) > 1 else '1u'
+            return s.set(o[0], f'{m}_<{o[0].size*8}>(c,{s.get(o[0])},{n})')
         if m in ('adc','sbb'): return s.set(o[0], f'{m}_<{o[0].size*8}>(c,{s.get(o[0])},{s.get(o[1])})')
         if m.startswith('set') and m[3:] in CC: return s.set(o[0], f'(({CC[m[3:]]})?1u:0u)')
         if m == 'xchg':
