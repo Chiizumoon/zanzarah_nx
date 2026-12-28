@@ -12,3 +12,4 @@
     python tools/difftest.py /путь/к/zanthp.exe build/functions.json   # Linux, нужен g++
     python tools/isatest.py                              # проверка отдельных инструкций
     # сравнение долгое, можно по частям: PART=0 PARTS=12 python tools/difftest.py ...
+    python tools/strtest.py                              # строковые инструкции и fs:

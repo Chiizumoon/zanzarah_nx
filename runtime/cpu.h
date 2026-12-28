@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
-struct Cpu { uint32_t eax,ecx,edx,ebx,esp,ebp,esi,edi; bool zf,sf,cf,of; };
+struct Cpu { uint32_t eax,ecx,edx,ebx,esp,ebp,esi,edi; bool zf,sf,cf,of; uint32_t fs; };
 extern uint8_t* g_mem;   // host pointer to guest address 0
 template<class T> static inline T rd(uint32_t a){T v;std::memcpy(&v,g_mem+a,sizeof v);return v;}
 template<class T> static inline void wr(uint32_t a,T v){std::memcpy(g_mem+a,&v,sizeof v);}

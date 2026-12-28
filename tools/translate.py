@@ -18,10 +18,12 @@ class Unsupported(Exception): pass
 class Tr:
     def __init__(s, ins): s.i = ins
     def reg(s, n): return s.i.reg_name(n)
-    def addr(s, o):
+    def addr(s, o, lea=False):
         m = o.mem
-        if m.segment and s.reg(m.segment) in ('fs','gs'): raise Unsupported('fs/gs')
+        seg = s.reg(m.segment) if m.segment else None
+        if seg == 'gs': raise Unsupported('gs')
         p = [f'0x{m.disp & 0xffffffff:x}u']
+        if seg == 'fs' and not lea: p.append('c.fs')   # guest address of the thread block
         if m.base: p.append('c.'+s.reg(m.base))
         if m.index: p.append(f'c.{s.reg(m.index)}*{m.scale}u')
         return '(uint32_t)(' + '+'.join(p) + ')'
@@ -78,7 +80,7 @@ class Tr:
         if m == 'mov': return s.set(o[0], s.get(o[1]))
         if m == 'movzx': return s.set(o[0], s.get(o[1]))
         if m == 'movsx': return s.set(o[0], f'(uint32_t)(int32_t)(int{o[1].size*8}_t){s.get(o[1])}')
-        if m == 'lea': return s.set(o[0], s.addr(o[1]))
+        if m == 'lea': return s.set(o[0], s.addr(o[1], True))
         if m in ('add','sub','cmp','and','or','xor','test'):
             bits = o[0].size*8
             kind = {'add':'add','sub':'sub','cmp':'sub'}.get(m, 'logic')
