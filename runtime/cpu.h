@@ -12,7 +12,9 @@ static inline uint32_t rd16(uint32_t a){return rd<uint16_t>(a);}
 static inline uint32_t rd32(uint32_t a){return rd<uint32_t>(a);}
 static inline void wr8(uint32_t a,uint32_t v){wr<uint8_t>(a,(uint8_t)v);}
 static inline void wr16(uint32_t a,uint32_t v){wr<uint16_t>(a,(uint16_t)v);}
-static inline void wr32(uint32_t a,uint32_t v){wr<uint32_t>(a,v);}
+extern uint32_t g_watch,g_watch_len;   // debug: report writes into this guest range
+void watch_hit(uint32_t a,uint32_t v);
+static inline void wr32(uint32_t a,uint32_t v){if(__builtin_expect(a-g_watch<g_watch_len,0))watch_hit(a,v);wr<uint32_t>(a,v);}
 template<int N> static inline uint32_t mask(){return N==32?0xffffffffu:((1u<<(N&31))-1);}
 static inline bool par(uint32_t r){return !__builtin_parity(r&0xff);}
 template<int N> static inline uint32_t logic(Cpu&c,uint32_t r){r&=mask<N>();c.zf=!r;c.sf=(r>>(N-1))&1;c.pf=par(r);c.cf=c.of=false;return r;}

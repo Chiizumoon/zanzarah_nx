@@ -8,7 +8,10 @@ pe = pefile.PE(sys.argv[1]); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
 base = pe.OPTIONAL_HEADER.ImageBase
 text = pe.sections[0]
 lo = base + text.VirtualAddress
-code = text.get_data()[:text.Misc_VirtualSize]; hi = lo + len(code)
+# RenderWare keeps hand-written routines in a second code section right after .text
+last = max((s for s in pe.sections if s.Characteristics & 0x20000000), key=lambda s: s.VirtualAddress)
+code = pe.get_memory_mapped_image()[text.VirtualAddress:last.VirtualAddress + last.Misc_VirtualSize]
+hi = lo + len(code)
 
 iat = {}
 for d in pe.DIRECTORY_ENTRY_IMPORT:

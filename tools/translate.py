@@ -244,7 +244,8 @@ def write_shards(done, include, out, external, per=700):
 def translate(exe, funcs):
     pe = pefile.PE(exe); t = pe.sections[0]
     lo = pe.OPTIONAL_HEADER.ImageBase + t.VirtualAddress
-    code = t.get_data()[:t.Misc_VirtualSize]
+    last = max((x for x in pe.sections if x.Characteristics & 0x20000000), key=lambda x: x.VirtualAddress)
+    code = pe.get_memory_mapped_image()[t.VirtualAddress:last.VirtualAddress + last.Misc_VirtualSize]
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32); md.detail = True
     done, why = {}, collections.Counter()
     for f in sorted(funcs):

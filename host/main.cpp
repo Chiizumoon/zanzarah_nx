@@ -18,6 +18,8 @@
 #include <functional>
 #include <sys/mman.h>
 uint8_t* g_mem;
+uint32_t g_watch=0xffffffffu,g_watch_len=1;
+void watch_hit(uint32_t a,uint32_t v){printf("WATCH [%06x] = %08x by",a,v);void*bt[6];int n=backtrace(bt,6);fflush(stdout);backtrace_symbols_fd(bt+1,n-1,1);}
 static const uint32_t SPACE=0x60000000, STACK_TOP=0x5FF00000, TEB=0x5FF10000, IMPORTS=0xF0000000;
 static uint32_t heap_next=0x10000000, last_error=0, tls[1088], tls_next=1;
 static std::map<uint32_t,uint32_t> sizes;
@@ -32,10 +34,11 @@ static uint32_t alloc(uint32_t n){
   for(auto it=free_blocks.begin();it!=free_blocks.end();++it)if(it->second>=step){
     a=it->first;uint32_t rest=it->second-step;free_blocks.erase(it);if(rest)free_blocks[a+step]=rest;break;}
   if(!a){if((uint64_t)heap_next+step>0x58000000){printf("ALLOC FAILED: %u bytes\n",n);return 0;}a=heap_next;heap_next+=step;}
-  used_blocks[a]=step;sizes[a]=n;memset(g_mem+a,0,n);return a;
+  used_blocks[a]=step;sizes[a]=n;if(g_watch>=a&&g_watch<a+step)printf("BLOCK alloc %08x size %u\n",a,n);memset(g_mem+a,0,n);return a;
 }
 static void release(uint32_t a){
   auto u=used_blocks.find(a);if(u==used_blocks.end())return;
+  if(g_watch>=a&&g_watch<a+u->second){printf("BLOCK free %08x by\n",a);fflush(stdout);void*bt[14];int k=backtrace(bt,14);backtrace_symbols_fd(bt+1,k-1,1);}
   uint32_t n=u->second;used_blocks.erase(u);sizes.erase(a);
   auto next=free_blocks.lower_bound(a);
   if(next!=free_blocks.end()&&a+n==next->first){n+=next->second;next=free_blocks.erase(next);}
@@ -197,7 +200,7 @@ static void define_surfaces(){
   def("IDirectDrawSurface7::GetSurfaceDesc",2,[](uint32_t*a){fill_desc(surfaces[a[0]],a[1]);return 0u;});
   def("IDirectDrawSurface7::GetPixelFormat",2,[](uint32_t*a){uint32_t d=alloc(124);fill_desc(surfaces[a[0]],d);memcpy(g_mem+a[1],g_mem+d+72,32);return 0u;});
   for(auto&p:std::initializer_list<std::pair<const char*,int>>{{"Unlock",2},{"Release",1},{"IsLost",1},{"Restore",1},{"SetClipper",2},
-      {"SetColorKey",3},{"Blt",6},{"BltFast",6},{"Flip",3},{"AddAttachedSurface",2}}){
+      {"SetColorKey",3},{"BltFast",6},{"AddAttachedSurface",2}}){
     static std::vector<std::string> keep;keep.reserve(32);keep.push_back(std::string("IDirectDrawSurface7::")+p.first);ok(keep.back().c_str(),p.second);}
 }
 
@@ -228,6 +231,7 @@ static void define_device(){
     for(auto&x:f){wr32(pf,32);wr32(pf+4,x[0]);wr32(pf+8,0);for(int i=1;i<6;i++)wr32(pf+8+4*i,x[i]);if(!guest_call(a[1],{pf,a[2]}))break;}return 0u;});
 }
 
+static uint32_t ddraw_obj;
 // DirectDraw 7: one display adapter; nothing is drawn yet
 static void define_ddraw(){
   static const std::vector<Method> dd={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"Compact",1},{"CreateClipper",4},{"CreatePalette",5},
@@ -238,7 +242,7 @@ static void define_ddraw(){
     {"StartModeTest",4},{"EvaluateMode",3}};
   def("DirectDrawEnumerateA",2,[](uint32_t*a){static uint32_t d=str("Primary Display Driver"),n=str("display");guest_call(a[0],{0,d,n,a[1]});return 0u;});
   def("DirectDrawEnumerateExA",3,[](uint32_t*a){static uint32_t d=str("Primary Display Driver"),n=str("display");guest_call(a[0],{0,d,n,a[1],0});return 0u;});
-  def("DirectDrawCreateEx",4,[](uint32_t*a){wr32(a[1],com_object("IDirectDraw7",dd));return 0u;});
+  def("DirectDrawCreateEx",4,[](uint32_t*a){ddraw_obj=com_object("IDirectDraw7",dd);wr32(a[1],ddraw_obj);return 0u;});
   // DDDEVICEIDENTIFIER2: two 512-byte strings followed by numeric identifiers
   def("IDirectDraw7::GetDeviceIdentifier",3,[](uint32_t*a){memset(g_mem+a[1],0,1068);strcpy((char*)g_mem+a[1],"display");
     strcpy((char*)g_mem+a[1]+512,"Primary Display Driver");return 0u;});
@@ -268,7 +272,14 @@ static void define_ddraw(){
   // DDCAPS: the caller sets the size; report 3D, blits, colour keys and windowed rendering
   def("IDirectDraw7::GetCaps",3,[](uint32_t*a){for(int i=1;i<3;i++)if(a[i]){uint32_t n=rd32(a[i]);if(n<68||n>512)continue;
     memset(g_mem+a[i]+4,0,n-4);wr32(a[i]+4,0x04400241);wr32(a[i]+8,0x00080000);wr32(a[i]+60,64u<<20);wr32(a[i]+64,64u<<20);}return 0u;});
-  ok("IDirectDraw7::EnumSurfaces",5);   // nothing is reported back to the callback
+  // "which surfaces can be created": offer 16 and 32 bit formats to the callback(surface, desc, context)
+  def("IDirectDraw7::EnumSurfaces",5,[](uint32_t*a){uint32_t cb=a[4],ctx=a[3],req=a[2];
+    uint32_t caps=req?rd32(req+104):0x40,w=req&&(rd32(req+4)&4)?rd32(req+12):256,h=req&&(rd32(req+4)&2)?rd32(req+8):256;
+    if(w>4096||h>4096){w=256;h=256;}
+    for(uint32_t bpp:{16u,32u}){uint32_t obj=make_surface(w,h,bpp,caps),d=alloc(124);fill_desc(surfaces[obj],d);
+      printf("    EnumSurfaces offers %ux%u %u bpp caps %08x\n",w,h,bpp,caps);
+      if(!guest_call(cb,{obj,d,ctx}))break;}
+    return 0u;});
   // vertex buffers are plain guest memory; size follows from the vertex format
   static std::map<uint32_t,std::pair<uint32_t,uint32_t>> vbs;   // object -> data, bytes
   static const std::vector<Method> vb={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"Lock",4},{"Unlock",1},{"ProcessVertices",8},
@@ -282,7 +293,29 @@ static void define_ddraw(){
     printf("    CreateVertexBuffer fvf %x, %u vertices\n",fvf,count);wr32(a[2],obj);return 0u;});
   def("IDirect3DVertexBuffer7::Lock",4,[](uint32_t*a){auto&b=vbs[a[0]];wr32(a[2],b.first);if(a[3])wr32(a[3],b.second);return 0u;});
   ok("IDirect3DVertexBuffer7::Unlock",1);ok("IDirect3DVertexBuffer7::Release",1);ok("IDirect3DVertexBuffer7::Optimize",3);
+  def("IDirectDrawSurface7::GetDDInterface",2,[](uint32_t*a){wr32(a[1],ddraw_obj);return 0u;});
+  // the screen surface is the first primary one that was created
+  def("IDirectDraw7::GetGDISurface",2,[](uint32_t*a){for(auto&q:surfaces)if(q.second.caps&0x200){wr32(a[1],q.first);return 0u;}
+    uint32_t obj=make_surface(mode_w,mode_h,mode_bpp,0x200);wr32(a[1],obj);return 0u;});
+  ok("IDirectDraw7::FlipToGDISurface",1);
+  // gamma control of the screen surface (brightness): keeps the ramp the game sets
+  def("IDirectDrawSurface7::QueryInterface",3,[](uint32_t*a){
+    static const std::vector<Method> gamma={{"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetGammaRamp",3},{"SetGammaRamp",3}};
+    if(rd32(a[1])!=0x69c11c3eu){printf("    surface QueryInterface iid %08x\n",rd32(a[1]));wr32(a[2],0);return 0x80004002u;}
+    wr32(a[2],com_object("IDirectDrawGammaControl",gamma));return 0u;});
+  static uint8_t ramp[1536];static bool have_ramp;
+  def("IDirectDrawGammaControl::GetGammaRamp",3,[](uint32_t*a){if(!have_ramp){for(int c=0;c<3;c++)for(int i=0;i<256;i++)wr16(a[2]+512*c+2*i,i*257);}
+    else memcpy(g_mem+a[2],ramp,1536);return 0u;});
+  def("IDirectDrawGammaControl::SetGammaRamp",3,[](uint32_t*a){memcpy(ramp,g_mem+a[2],1536);have_ramp=true;return 0u;});
+  ok("IDirectDrawGammaControl::Release",1);
   def("IDirectDrawSurface7::AddRef",1,[](uint32_t*){return 2u;});   // surfaces are never destroyed yet
+  ok("IDirectDraw7::TestCooperativeLevel",1);
+  // count presented frames: reaching this repeatedly means the main loop is running
+  static uint32_t frames;
+  static auto frame=[](){if(++frames<=3||frames%100==0){printf("    FRAME %u\n",frames);}};
+  def("IDirectDrawSurface7::Flip",3,[](uint32_t*){frame();return 0u;});
+  def("IDirectDrawSurface7::Blt",6,[](uint32_t*a){if(surfaces[a[0]].caps&0x200)frame();return 0u;});
+  ok("IDirectDrawSurface7::GetFlipStatus",2);ok("IDirectDrawSurface7::GetBltStatus",2);ok("IDirectDraw7::WaitForVerticalBlank",3);
   ok("IDirect3D7::Release",1);
   ok("IDirectDraw7::Release",1);ok("IDirectDraw7::SetCooperativeLevel",3);def("IDirectDraw7::SetDisplayMode",6,[](uint32_t*a){mode_w=a[1];mode_h=a[2];mode_bpp=a[3];printf("    SetDisplayMode %ux%ux%u\n",a[1],a[2],a[3]);return 0u;});ok("IDirectDraw7::RestoreDisplayMode",1);
 }
@@ -552,12 +585,19 @@ int main(int argc,char**argv){
      uint32_t va=base+u32(h+12),end=va+u32(h+8);va=(va+4095)&~4095u;end&=~4095u;
      uint32_t iat=base+u32(opt+96+12*8);va=iat&~4095u;mprotect(g_mem+va,end-va,PROT_READ);}}
   mprotect(g_mem,0x10000,PROT_NONE);   // null pointers must fault, as on Windows
+  if(const char*w=getenv("ZZ_WATCH")){g_watch=strtoul(w,nullptr,16);if(getenv("ZZ_WATCH_LEN"))g_watch_len=atoi(getenv("ZZ_WATCH_LEN"));}
   define();
   define_dinput();
   define_ddraw();
   define_surfaces();
   define_device();
   define_network();
+  { // CNetWatch is used through its vtable: slot 4 returns the time in milliseconds (thiscall, no stack arguments)
+    std::vector<Method> w;static const char*n[]={"m0","m1","m2","m3","GetTime","m5","m6","m7"};for(auto x:n)w.push_back({x,0});
+    static uint32_t watch_obj=com_object("CNetWatch",w);
+    api["CNetWatch::GetTime"]={0,[](uint32_t*){timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)(t.tv_sec*1000+t.tv_nsec/1000000);}};
+    api["?Now@CNetWatch@@SAAAV1@XZ"].fn=[](uint32_t*){return watch_obj;};
+  }
   Cpu c={};c.esp=STACK_TOP-16;c.fs=TEB;
   wr32(TEB,0xffffffffu);wr32(TEB+4,STACK_TOP);wr32(TEB+8,STACK_TOP-0x100000);wr32(TEB+0x18,TEB);
   wr32(c.esp,0xdeadbeefu);
