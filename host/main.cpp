@@ -23,8 +23,25 @@ static uint32_t heap_next=0x10000000, last_error=0, tls[1088], tls_next=1;
 static std::map<uint32_t,uint32_t> sizes;
 static std::vector<std::string> names;
 
-static uint32_t alloc(uint32_t n){uint32_t a=heap_next,step=(n+31)&~15u;
-  if(n>0x20000000||a+step>0x58000000){printf("ALLOC FAILED: %u bytes, heap used %u\n",n,heap_next-0x10000000);return 0;}heap_next+=step;sizes[a]=n;memset(g_mem+a,0,n);return a;}
+// first-fit free list with coalescing; blocks are 16-byte aligned
+static std::map<uint32_t,uint32_t> free_blocks,used_blocks;   // address -> rounded size
+static uint32_t alloc(uint32_t n){
+  if(n>0x20000000){printf("ALLOC FAILED: %u bytes\n",n);return 0;}
+  if(n>=(1u<<20)&&getenv("ZZ_FILES"))fprintf(stderr,"ALLOC %u\n",n);
+  uint32_t step=(n+31)&~15u,a=0;
+  for(auto it=free_blocks.begin();it!=free_blocks.end();++it)if(it->second>=step){
+    a=it->first;uint32_t rest=it->second-step;free_blocks.erase(it);if(rest)free_blocks[a+step]=rest;break;}
+  if(!a){if((uint64_t)heap_next+step>0x58000000){printf("ALLOC FAILED: %u bytes\n",n);return 0;}a=heap_next;heap_next+=step;}
+  used_blocks[a]=step;sizes[a]=n;memset(g_mem+a,0,n);return a;
+}
+static void release(uint32_t a){
+  auto u=used_blocks.find(a);if(u==used_blocks.end())return;
+  uint32_t n=u->second;used_blocks.erase(u);sizes.erase(a);
+  auto next=free_blocks.lower_bound(a);
+  if(next!=free_blocks.end()&&a+n==next->first){n+=next->second;next=free_blocks.erase(next);}
+  if(next!=free_blocks.begin()){auto prev=std::prev(next);if(prev->first+prev->second==a){prev->second+=n;return;}}
+  free_blocks[a]=n;
+}
 static uint32_t str(const std::string&s){uint32_t a=alloc(s.size()+2);memcpy(g_mem+a,s.data(),s.size());return a;}
 static const char* cstr(uint32_t a){return (const char*)g_mem+a;}
 
@@ -265,6 +282,7 @@ static void define_ddraw(){
     printf("    CreateVertexBuffer fvf %x, %u vertices\n",fvf,count);wr32(a[2],obj);return 0u;});
   def("IDirect3DVertexBuffer7::Lock",4,[](uint32_t*a){auto&b=vbs[a[0]];wr32(a[2],b.first);if(a[3])wr32(a[3],b.second);return 0u;});
   ok("IDirect3DVertexBuffer7::Unlock",1);ok("IDirect3DVertexBuffer7::Release",1);ok("IDirect3DVertexBuffer7::Optimize",3);
+  def("IDirectDrawSurface7::AddRef",1,[](uint32_t*){return 2u;});   // surfaces are never destroyed yet
   ok("IDirect3D7::Release",1);
   ok("IDirectDraw7::Release",1);ok("IDirectDraw7::SetCooperativeLevel",3);def("IDirectDraw7::SetDisplayMode",6,[](uint32_t*a){mode_w=a[1];mode_h=a[2];mode_bpp=a[3];printf("    SetDisplayMode %ux%ux%u\n",a[1],a[2],a[3]);return 0u;});ok("IDirectDraw7::RestoreDisplayMode",1);
 }
@@ -288,7 +306,8 @@ static uint32_t load_string(uint32_t id,uint32_t out,uint32_t max){
 }
 static void define(){
   static uint32_t cmd,env,exe;
-  cmd=str("zanthp.exe -zanzarah");   // the game exits without this argument, normally passed by the launcherenv=alloc(4);exe=str("C:\\ZanZarah\\System\\zanthp.exe");
+  cmd=str("zanthp.exe -zanzarah");   // the launcher normally passes this argument
+  env=alloc(4);exe=str("C:\\ZanZarah\\System\\zanthp.exe");
   def("GetVersion",0,[](uint32_t*){return 0x0A280105u;});
   def("GetVersionExA",1,[](uint32_t*a){wr32(a[0]+4,5);wr32(a[0]+8,1);wr32(a[0]+12,2600);wr32(a[0]+16,2);return 1u;});
   def("GetCommandLineA",0,[](uint32_t*){return cmd;});
@@ -299,11 +318,11 @@ static void define(){
   def("HeapCreate",3,[](uint32_t*){return 0x1000u;});
   def("GetProcessHeap",0,[](uint32_t*){return 0x1000u;});
   def("HeapAlloc",3,[](uint32_t*a){return alloc(a[2]);});
-  def("HeapFree",3,[](uint32_t*){return 1u;});          // bump allocator: nothing is reused yet
+  def("HeapFree",3,[](uint32_t*a){release(a[2]);return 1u;});
   def("HeapSize",3,[](uint32_t*a){return sizes[a[2]];});
-  def("HeapReAlloc",4,[](uint32_t*a){uint32_t p=alloc(a[3]),o=sizes[a[2]];if(p)memcpy(g_mem+p,g_mem+a[2],o<a[3]?o:a[3]);return p;});
+  def("HeapReAlloc",4,[](uint32_t*a){uint32_t p=alloc(a[3]),o=sizes[a[2]];if(p){memcpy(g_mem+p,g_mem+a[2],o<a[3]?o:a[3]);release(a[2]);}return p;});
   def("VirtualAlloc",4,[](uint32_t*a){return a[0]?a[0]:alloc(a[1]);});
-  def("VirtualFree",3,[](uint32_t*){return 1u;});
+  def("VirtualFree",3,[](uint32_t*a){if(a[2]&0x8000)release(a[0]);return 1u;});
   def("GetStartupInfoA",1,[](uint32_t*a){memset(g_mem+a[0],0,68);wr32(a[0],68);return 0u;});
   def("GetStdHandle",1,[](uint32_t*a){return a[0];});
   def("GetFileType",1,[](uint32_t*){return 2u;});
@@ -354,9 +373,9 @@ static void define(){
     printf("    CreateFileA(%.260s) -> %s\n",cstr(a[0]),f?"ok":"not found");
     if(!f){last_error=2;return 0xffffffffu;}files[file_next]=f;return file_next++;});
   def("ReadFile",5,[](uint32_t*a){auto it=files.find(a[0]);if(it==files.end()||(uint64_t)a[1]+a[2]>SPACE)return 0u;
-    uint32_t n=fread(g_mem+a[1],1,a[2],it->second);if(a[3])wr32(a[3],n);return 1u;});
+    long at=ftell(it->second);uint32_t n=fread(g_mem+a[1],1,a[2],it->second);if(getenv("ZZ_FILES"))fprintf(stderr,"R %x at %ld want %u got %u\n",a[0],at,a[2],n);if(a[3])wr32(a[3],n);return 1u;});
   def("SetFilePointer",4,[](uint32_t*a){auto it=files.find(a[0]);if(it==files.end()||a[3]>2)return 0xffffffffu;
-    fseek(it->second,(int32_t)a[1],a[3]);return (uint32_t)ftell(it->second);});
+    if(getenv("ZZ_FILES"))fprintf(stderr,"S %x %d from %u hi %x\n",a[0],(int32_t)a[1],a[3],a[2]);fseek(it->second,(int32_t)a[1],a[3]);return (uint32_t)ftell(it->second);});
   def("GetFileSize",2,[](uint32_t*a){auto it=files.find(a[0]);if(it==files.end())return 0xffffffffu;FILE*f=it->second;
     long p=ftell(f);fseek(f,0,SEEK_END);uint32_t n=ftell(f);fseek(f,p,SEEK_SET);if(a[1])wr32(a[1],0);return n;});
   def("CloseHandle",1,[](uint32_t*a){auto it=files.find(a[0]);if(it!=files.end()){fclose(it->second);files.erase(it);}return 1u;});
@@ -418,8 +437,36 @@ static void define(){
   def("GetSystemTime",1,[](uint32_t*a){return systime(a[0],false);});
   def("GetLocalTime",1,[](uint32_t*a){return systime(a[0],true);});
   def("LoadStringA",4,[](uint32_t*a){return load_string(a[1],a[2],a[3]);});
-  // dialogs are not shown: log the template and answer IDOK
-  def("DialogBoxParamA",5,[](uint32_t*a){printf("    DialogBox template %u, procedure %08x -> OK\n",a[1],a[3]);return 1u;});
+  // dialogs are not shown, but their procedure runs: WM_INITDIALOG, then the user "presses OK"
+  static uint32_t dlg_result;static bool dlg_done;
+  def("DialogBoxParamA",5,[](uint32_t*a){uint32_t proc=a[3],param=a[4];dlg_done=false;dlg_result=1;
+    printf("    dialog %u: running procedure %08x\n",a[1],proc);
+    guest_call(proc,{0x7000,0x110,0,param});
+    if(!dlg_done)guest_call(proc,{0x7000,0x111,1,0});
+    printf("    dialog closed, result %u\n",dlg_result);return dlg_result;});
+  // dialog controls: each gets a fake handle; lists answer with their first entry
+  def("GetDlgItem",2,[](uint32_t*a){return 0x7100u+a[1];});
+  def("SendMessageA",4,[](uint32_t*a){static std::map<uint32_t,uint32_t> count,sel;static std::map<uint64_t,uint32_t> data;
+    uint32_t h=a[0],m=a[1];if(m==0x143){return count[h]++;}if(m==0x146)return count[h];
+    if(m==0x14e){sel[h]=a[2];return a[2];}if(m==0x147)return sel[h];
+    if(m==0x151){data[((uint64_t)h<<32)|a[2]]=a[3];return 0u;}if(m==0x150)return data[((uint64_t)h<<32)|a[2]];return 0u;});
+  def("SendDlgItemMessageA",5,[](uint32_t*a){uint32_t b[4]={0x7100u+a[1],a[2],a[3],a[4]};return api["SendMessageA"].fn(b);});
+  def("SetWindowTextA",2,[](uint32_t*){return 1u;});
+  def("SetDlgItemTextA",3,[](uint32_t*){return 1u;});
+  def("CheckDlgButton",3,[](uint32_t*){return 1u;});
+  def("CheckRadioButton",4,[](uint32_t*){return 1u;});
+  def("IsDlgButtonChecked",2,[](uint32_t*){return 0u;});
+  def("EnableWindow",2,[](uint32_t*){return 0u;});
+  // modeless child dialog (tab page): run its WM_INITDIALOG and hand out a fake window
+  def("CreateDialogParamA",5,[](uint32_t*a){static uint32_t next=0x7800;uint32_t h=next++,proc=a[3],param=a[4];
+    printf("    child dialog %u: procedure %08x\n",a[1],proc);if(proc)guest_call(proc,{h,0x110,0,param});return h;});
+  def("DestroyWindow",1,[](uint32_t*){return 1u;});
+  // dialog timers never fire: the dialog is closed right away
+  def("SetTimer",4,[](uint32_t*a){return a[1]?a[1]:1u;});
+  def("KillTimer",2,[](uint32_t*){return 1u;});
+  def("ShowWindow",2,[](uint32_t*){return 0u;});
+  def("InvalidateRect",3,[](uint32_t*){return 1u;});
+  def("EndDialog",2,[](uint32_t*a){dlg_done=true;dlg_result=a[1];return 1u;});
   // window bookkeeping: one fake window, no messages arrive yet
   static std::map<int,uint32_t> winlong;
   def("SetWindowLongA",3,[](uint32_t*a){uint32_t old=winlong[(int)a[1]];winlong[(int)a[1]]=a[2];return old;});
@@ -434,22 +481,48 @@ static void define(){
   def("TranslateMessage",1,[](uint32_t*){return 0u;});
   def("DispatchMessageA",1,[](uint32_t*){return 0u;});
   def("Sleep",1,[](uint32_t*a){usleep(a[0]>100?100000:a[0]*1000);return 0u;});
+  def("GetUserNameA",2,[](uint32_t*a){const char*u="player";uint32_t n=strlen(u)+1,cap=rd32(a[1]);wr32(a[1],n);if(cap<n)return 0u;memcpy(g_mem+a[0],u,n);return 1u;});
+  def("GetComputerNameA",2,[](uint32_t*a){const char*u="PC";uint32_t n=strlen(u),cap=rd32(a[1]);if(cap<n+1){wr32(a[1],n+1);return 0u;}memcpy(g_mem+a[0],u,n+1);wr32(a[1],n);return 1u;});
+  def("timeGetTime",0,[](uint32_t*){timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)(t.tv_sec*1000+t.tv_nsec/1000000);});
+  ok("timeBeginPeriod",1);ok("timeEndPeriod",1);
+  def("GetCursorPos",1,[](uint32_t*a){wr32(a[0],320);wr32(a[0]+4,240);return 1u;});   // mouse rests in the middle
+  def("SetCursorPos",2,[](uint32_t*){return 1u;});
+  def("ScreenToClient",2,[](uint32_t*){return 1u;});
+  def("ClipCursor",1,[](uint32_t*){return 1u;});
+  // our single fake window is always on top and focused
+  def("GetTopWindow",1,[](uint32_t*){return 0x6000u;});
+  def("GetForegroundWindow",0,[](uint32_t*){return 0x6000u;});
+  def("GetActiveWindow",0,[](uint32_t*){return 0x6000u;});
+  def("GetFocus",0,[](uint32_t*){return 0x6000u;});
+  // Miles memory helpers must return real memory, not the generic stub value
+  def("_AIL_mem_alloc_lock@4",1,[](uint32_t*a){return alloc(a[0]);});
+  def("_AIL_mem_free_lock@4",1,[](uint32_t*a){release(a[0]);return 0u;});
   def("CreateMutexA",3,[](uint32_t*){last_error=0;return 0x2000u;});
 }
 
 void external(Cpu&c,uint32_t t){
   uint32_t k=(t-IMPORTS)/4;
+  if(t==0&&getenv("ZZ_DBG")){uint32_t o=rd32(0x607580),x=rd32(0x61af20);printf("DBG obj %08x off %08x slot %08x\n",o,x,rd32(o+x+4));// guest call chain: stack words that follow a call instruction
+      printf("chain:");for(uint32_t p=c.esp;p<STACK_TOP&&p<c.esp+0x2000;p+=4){uint32_t v=rd32(p);
+        if(v>0x401005&&v<0x590000&&(rd8(v-5)==0xe8||rd8(v-2)==0xff||rd8(v-3)==0xff||rd8(v-6)==0xff))printf(" %06x",v);}puts("");for(auto&q:surfaces)if(q.second.caps&0x2000||q.second.back)printf(" surf %08x caps %x back %08x\n",q.first,q.second.caps,q.second.back);}
   if(t<IMPORTS||k>=names.size()){printf("STOP: indirect call to unknown address %08x (called from %08x)\n",t,rd32(c.esp));exit(2);}
   // Miles sound system, silent for now. "_AIL_name@N" takes N bytes of arguments (stdcall)
   size_t at=names[k].rfind('@');
   if(names[k].rfind("_AIL_",0)==0&&at!=std::string::npos&&!api.count(names[k])){
     static std::map<std::string,int> seen;if(!seen[names[k]]++)printf("  sound stub %s\n",names[k].c_str());
-    c.eax=names[k].find("_enumerate_")!=std::string::npos?0:1;   // enumerations: nothing to list
+    // "nothing left" for enumerations and channel allocation: the game asks until it gets zero
+    c.eax=(names[k].find("_enumerate_")!=std::string::npos||names[k].find("_allocate_")!=std::string::npos)?0:1;
     c.esp+=4+atoi(names[k].c_str()+at+1);return;}
+  // Bink video, not played: opening a video fails (returns 0) so the game can skip it
+  if(names[k].rfind("_Bink",0)==0&&names[k].rfind('@')!=std::string::npos&&!api.count(names[k])){
+    static std::map<std::string,int> seenb;if(!seenb[names[k]]++)printf("  video stub %s\n",names[k].c_str());
+    c.eax=0;c.esp+=4+atoi(names[k].c_str()+names[k].rfind('@')+1);return;}
   auto it=api.find(names[k]);
   if(it==api.end()){printf("STOP: import not implemented: %s (called from %08x)\n",names[k].c_str(),rd32(c.esp));exit(3);}
   uint32_t a[12];for(int i=0;i<it->second.args;i++)a[i]=rd32(c.esp+4+4*i);
-  printf("  api %s\n",names[k].c_str());
+  static const bool trace=getenv("ZZ_TRACE");
+  if(trace)printf("  api %s\n",names[k].c_str());
+  if(trace){printf("    args");for(int i=0;i<it->second.args;i++)printf(" %08x",a[i]);printf(" from %06x\n",rd32(c.esp));}
   cur_cpu=&c;c.eax=it->second.fn(a);c.esp+=4+4*it->second.args;
 }
 
@@ -478,6 +551,7 @@ int main(int argc,char**argv){
    size_t h=opt+u16(pe+20);for(uint32_t i=0;i<u16(pe+6);i++,h+=40)if(!memcmp(&file[h],".rdata",6)){
      uint32_t va=base+u32(h+12),end=va+u32(h+8);va=(va+4095)&~4095u;end&=~4095u;
      uint32_t iat=base+u32(opt+96+12*8);va=iat&~4095u;mprotect(g_mem+va,end-va,PROT_READ);}}
+  mprotect(g_mem,0x10000,PROT_NONE);   // null pointers must fault, as on Windows
   define();
   define_dinput();
   define_ddraw();

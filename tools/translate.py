@@ -95,7 +95,7 @@ class Tr:
               0xeb:'fpush(c,3.141592653589793);', 0xec:'fpush(c,0.30102999566398120);', 0xed:'fpush(c,0.69314718055994531);',
               0xee:'fpush(c,0.0);', 0xf0:'ST(c,0)=std::expm1(ST(c,0)*0.69314718055994531);',
               0xf1:'ST(c,1)=ST(c,1)*std::log2(ST(c,0));fpop(c);', 0xf2:'ST(c,0)=std::tan(ST(c,0));fpush(c,1.0);c.sw&=~0x400;',
-              0xf3:'ST(c,1)=std::atan2(ST(c,1),ST(c,0));fpop(c);', 0xf8:'ST(c,0)=std::fmod(ST(c,0),ST(c,1));c.sw&=~0x400;',
+              0xf3:'ST(c,1)=std::atan2(ST(c,1),ST(c,0));fpop(c);', 0xf8:'ST(c,0)=std::fmod(ST(c,0),ST(c,1));c.sw&=~0x400;', 0xf5:'ST(c,0)=std::remainder(ST(c,0),ST(c,1));c.sw&=~0x400;',
               0xfa:'ST(c,0)=pc(c,std::sqrt(ST(c,0)));', 0xfb:'{double v=ST(c,0);ST(c,0)=std::sin(v);fpush(c,std::cos(v));}c.sw&=~0x400;',
               0xfc:'ST(c,0)=fround(c,ST(c,0));', 0xfd:'ST(c,0)=std::ldexp(ST(c,0),(int)std::trunc(ST(c,1)));',
               0xfe:'ST(c,0)=std::sin(ST(c,0));c.sw&=~0x400;', 0xff:'ST(c,0)=std::cos(ST(c,0));c.sw&=~0x400;'}
